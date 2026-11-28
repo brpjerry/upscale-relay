@@ -634,6 +634,41 @@ def test_the_hdr_surface_describes_itself_again_when_the_display_or_its_surface_
     assert calls[-1] == ("release", 4)
 
 
+def _format(bits):
+    from PySide6.QtGui import QSurfaceFormat  # noqa: PLC0415
+    fmt = QSurfaceFormat()
+    fmt.setRedBufferSize(bits); fmt.setGreenBufferSize(bits); fmt.setBlueBufferSize(bits)
+    return fmt
+
+
+# Bugs caught: 1, False positives: 0
+def test_a_surface_without_the_depth_it_asked_for_has_failed(monkeypatch, scene):
+    """NVIDIA's EGL has no 10-bit window config on Wayland: Qt then made the
+    context current with no window surface at all (0 bits), the GL set-up
+    succeeded, and HDR videos played black instead of falling back."""
+    monkeypatch.setattr(hdr_output, "can_describe_surfaces", lambda: True)
+    presenter = HdrPresenter(scene.view, scene.top.windowHandle(), pq=True, cover=True)
+    presenter.format = lambda: _format(10)  # inside initializeGL: what was asked for
+    presenter.context = lambda: SimpleNamespace(format=lambda: _format(0))
+    presenter._init_gl = lambda: pytest.fail("set up GL on a surface that cannot show it")
+    failures = []
+    presenter.failed.connect(failures.append)
+    presenter.initializeGL()
+    assert presenter.broken and not presenter.initialized
+    assert len(failures) == 1 and "10-bit" in failures[0]
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize(("pq", "got"), [(True, 10), (False, 8)])
+def test_a_surface_with_the_depth_it_asked_for_starts(monkeypatch, scene, pq, got):
+    monkeypatch.setattr(hdr_output, "can_describe_surfaces", lambda: True)
+    presenter = HdrPresenter(scene.view, scene.top.windowHandle(), pq=pq, cover=True)
+    presenter.context = lambda: SimpleNamespace(format=lambda: _format(got))
+    presenter._init_gl = lambda: None
+    presenter.initializeGL()
+    assert presenter.initialized
+
+
 def test_mpv_renders_bottom_up_for_the_gl_surface(monkeypatch, scene):
     """The picture is blitted into the window's framebuffer as GL counts,
     bottom-up: mpv must render flipped (its FBO 0 case), as the widget does.

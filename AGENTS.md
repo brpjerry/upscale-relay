@@ -519,6 +519,11 @@ Linux — the rules below were found on Windows unless they say Linux)**
     84-99 leaving (111-112).
   - Windows (`RELAY_HDR_WINDOWS=1`): a D3D11 HDR10 swap chain fed through
     `WGL_NV_DX_interop2`. Its transitions run at 60-85% of the widget's rate.
+  - NVIDIA on Wayland has no 10-bit EGL window configuration, so the HDR
+    surface fails its colour-depth check (`HdrPresenter._check_depth`) and
+    HDR videos play tone-mapped on the widget. Before the check they played
+    black. A 16-bit float surface works there but needs EGL outside Qt
+    (docs/HDR_OUTPUT.md, "NVIDIA").
   - Judged by eye on the laptop panel and on the Windows prototype
     (2026-11-02): white matches the interface's, highlights reach the
     display's peak. Screenshots in HDR mode are 8-bit conversions and cannot

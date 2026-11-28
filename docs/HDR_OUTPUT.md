@@ -149,6 +149,27 @@ monitor's `max_luminance` to 10000, so that nothing was tone-mapped, made the
 square match the cursor. The surface now declares the panel's peak, which
 Hyprland only clamps.
 
+### NVIDIA
+
+NVIDIA's EGL has no 10-bit window configuration on Wayland. Its window
+configurations are 5/6/5, 8/8/8, 8/8/8/8 and 16-bit float (driver 620,
+with either egl-wayland library). Qt asks for 10/10/10/2, finds no match,
+and makes the surface's context current with no window surface behind it,
+reporting 0 bits. Its GL set-up still succeeds, so before the check below
+HDR videos played black on an HDR screen. `HdrPresenter` now compares the
+context's colour depth with the one it asked for and fails the surface when
+it falls short. The player then plays the video tone-mapped on the widget.
+Inside `initializeGL` the window's own `format()` still reports the request,
+so the check reads the context's.
+
+A 16-bit float surface does work there. A test (2026-11-27, RTX 5090,
+Hyprland 0.57.2) made one on the surface's `wl_surface` with its own EGL
+context, described it as PQ, and Hyprland showed it as HDR. Qt cannot
+choose it: asking for 16 bits a channel without the float component type
+matches no configuration. libmpv has no Vulkan render API, so a Vulkan
+swap chain would need GL/Vulkan memory sharing, like the Windows
+prototype's D3D11 interop.
+
 ### Fullscreen on an SDR screen (Hyprland's auto HDR)
 
 Hyprland switches a monitor in SDR mode to HDR on its own while its
