@@ -10,7 +10,7 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QPoint, QRect
-from PySide6.QtGui import QColor, QColorSpace, QPainter
+from PySide6.QtGui import QColor, QColorSpace, QPainter, QSurfaceFormat
 from PySide6.QtWidgets import QApplication, QFrame, QGraphicsOpacityEffect, QWidget
 
 from desktop_client import hdr_output
@@ -282,8 +282,46 @@ def test_a_failing_hdr_surface_falls_back_to_the_widget():
         log_message=SimpleNamespace(emit=lambda *args: logged.append(args)),
         hdr_output_changed=SimpleNamespace(emit=lambda *args: None),
     )
+    _bind(player)  # the real _mapping: without it an AttributeError took the same branch
     asyncio.run(MpvPlayerView._prepare_surface(player))
-    assert moved == ["widget"] and player._presenter_broken and logged
+    assert moved == ["widget"] and player._presenter_broken
+    assert any("no surface" in str(args) for args in logged)
+
+
+class _FailingPresenter(_Presenter):
+    """A surface whose initializeGL fails once shown: it emits failed()."""
+
+    @property
+    def initialized(self):
+        if not self.broken:
+            self.broken = True
+            self.player._on_presenter_failed("HDR surface: RuntimeError('no 10-bit window surface (got 0 bits)')")
+        return False
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_surface_that_fails_its_set_up_plays_the_video_on_the_widget(monkeypatch):
+    """The NVIDIA path: the new surface's initializeGL fails (no 10-bit window),
+    the wait gives up at once, and the video plays on the widget."""
+    pytest.importorskip("mpv")
+    from desktop_client.mpv_view import MpvPlayerView
+    monkeypatch.setattr(hdr_output, "presentation_supported", lambda app=None: True)
+    moved, logged = [], []
+    player = _player(
+        hdr_output=False, _on_presenter=False, _load_generation=0, _hdr_stale_reported=False,
+        window=lambda: SimpleNamespace(windowHandle=lambda: object()),
+        _follow_auto_hdr=lambda *_: None, _wanted_surface=lambda: (True, HDR_DISPLAY),
+        _move_to_widget=lambda: moved.append("widget"), _apply_output_target=lambda: None,
+        log_message=SimpleNamespace(emit=lambda *args: logged.append(args)),
+        hdr_output_changed=SimpleNamespace(emit=lambda *args: None),
+    )
+    _bind(player, "_move_to_presenter", "_on_presenter_failed")
+    player._presenter = presenter = _FailingPresenter(player)
+    asyncio.run(MpvPlayerView._prepare_surface(player))
+    assert moved == ["widget"] and player._presenter_broken
+    assert "hide" in presenter.calls
+    assert [args[2] for args in logged if args[0] == "error"] == [
+        "HDR surface: RuntimeError('no 10-bit window surface (got 0 bits)')"]
 
 
 # -- fullscreen on an SDR screen that the compositor switches to HDR ------------------
@@ -635,21 +673,21 @@ def test_the_hdr_surface_describes_itself_again_when_the_display_or_its_surface_
 
 
 def _format(bits):
-    from PySide6.QtGui import QSurfaceFormat  # noqa: PLC0415
     fmt = QSurfaceFormat()
     fmt.setRedBufferSize(bits); fmt.setGreenBufferSize(bits); fmt.setBlueBufferSize(bits)
     return fmt
 
 
 # Bugs caught: 1, False positives: 0
-def test_a_surface_without_the_depth_it_asked_for_has_failed(monkeypatch, scene):
+@pytest.mark.parametrize("got", [0, 8])
+def test_a_surface_without_the_depth_it_asked_for_has_failed(monkeypatch, scene, got):
     """NVIDIA's EGL has no 10-bit window config on Wayland: Qt then made the
     context current with no window surface at all (0 bits), the GL set-up
     succeeded, and HDR videos played black instead of falling back."""
     monkeypatch.setattr(hdr_output, "can_describe_surfaces", lambda: True)
     presenter = HdrPresenter(scene.view, scene.top.windowHandle(), pq=True, cover=True)
     presenter.format = lambda: _format(10)  # inside initializeGL: what was asked for
-    presenter.context = lambda: SimpleNamespace(format=lambda: _format(0))
+    presenter.context = lambda: SimpleNamespace(format=lambda: _format(got))
     presenter._init_gl = lambda: pytest.fail("set up GL on a surface that cannot show it")
     failures = []
     presenter.failed.connect(failures.append)
@@ -662,7 +700,9 @@ def test_a_surface_without_the_depth_it_asked_for_has_failed(monkeypatch, scene)
 @pytest.mark.parametrize(("pq", "got"), [(True, 10), (False, 8)])
 def test_a_surface_with_the_depth_it_asked_for_starts(monkeypatch, scene, pq, got):
     monkeypatch.setattr(hdr_output, "can_describe_surfaces", lambda: True)
+    monkeypatch.setattr(QSurfaceFormat, "defaultFormat", lambda: _format(8))  # request_true_color's
     presenter = HdrPresenter(scene.view, scene.top.windowHandle(), pq=pq, cover=True)
+    assert presenter.requestedFormat().redBufferSize() == got  # the comparison is made
     presenter.context = lambda: SimpleNamespace(format=lambda: _format(got))
     presenter._init_gl = lambda: None
     presenter.initializeGL()

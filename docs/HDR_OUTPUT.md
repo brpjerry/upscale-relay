@@ -151,9 +151,9 @@ Hyprland only clamps.
 
 ### NVIDIA
 
-NVIDIA's EGL has no 10-bit window configuration on Wayland. Its window
-configurations are 5/6/5, 8/8/8, 8/8/8/8 and 16-bit float (driver 620,
-with either egl-wayland library). Qt asks for 10/10/10/2, finds no match,
+On the tested RTX 5090, NVIDIA driver 620.73.04 offered only 5/6/5, 8/8/8,
+8/8/8/8 and 16-bit float EGL window configurations on Wayland, with either
+egl-wayland library. Qt asks for 10/10/10/2, finds no match,
 and makes the surface's context current with no window surface behind it,
 reporting 0 bits. Its GL set-up still succeeds, so before the check below
 HDR videos played black on an HDR screen. `HdrPresenter` now compares the
