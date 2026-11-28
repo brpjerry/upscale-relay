@@ -501,12 +501,27 @@ class HdrPresenter(QOpenGLWindow):
 
     def initializeGL(self) -> None:
         try:
+            self._check_depth()
             self._init_gl()
             self._initialized = True
             self.ready.emit()
         except Exception as error:  # noqa: BLE001 - see the module docstring
             self._broken = True
             self.failed.emit(f"HDR surface: {error!r}")
+
+    def _check_depth(self) -> None:
+        """Fail a surface that did not get the colour depth it asked for.
+
+        NVIDIA's EGL has no 10-bit window config on Wayland (only 5/6/5,
+        8/8/8(/8) and 16-bit float; driver 620, 2026-11-27). Qt then makes the
+        context current with no window surface at all and reports 0 bits:
+        the GL set-up succeeds, nothing drawn reaches the screen, and HDR
+        videos played black. Failing here sends them back to the widget."""
+        # The context's format, not the window's: inside initializeGL the
+        # window still reports the format it asked for.
+        wanted, got = self.requestedFormat().redBufferSize(), self.context().format().redBufferSize()
+        if wanted > 0 and got < wanted:
+            raise RuntimeError(f"no {wanted}-bit window surface (got {got} bits)")
 
     def _init_gl(self) -> None:
         program = QOpenGLShaderProgram(self)
