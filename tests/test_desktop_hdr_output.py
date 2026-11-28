@@ -289,14 +289,18 @@ def test_a_failing_hdr_surface_falls_back_to_the_widget():
 
 
 class _FailingPresenter(_Presenter):
-    """A surface whose initializeGL fails once shown: it emits failed()."""
+    """A surface whose initializeGL fails once shown: it emits failed() to
+    whatever the player connected."""
 
-    @property
-    def initialized(self):
-        if not self.broken:
-            self.broken = True
-            self.player._on_presenter_failed("HDR surface: RuntimeError('no 10-bit window surface (got 0 bits)')")
-        return False
+    def __init__(self, player, _parent, **_options):
+        super().__init__(player)
+        self._failure_handlers = []
+        self.failed = SimpleNamespace(connect=self._failure_handlers.append)
+
+    def show(self):
+        self.broken = True
+        for handler in self._failure_handlers:
+            handler("HDR surface: RuntimeError('no 10-bit window surface (got 0 bits)')")
 
 
 # Bugs caught: 0, False positives: 0
@@ -304,11 +308,19 @@ def test_a_surface_that_fails_its_set_up_plays_the_video_on_the_widget(monkeypat
     """The NVIDIA path: the new surface's initializeGL fails (no 10-bit window),
     the wait gives up at once, and the video plays on the widget."""
     pytest.importorskip("mpv")
+    from desktop_client import mpv_view
     from desktop_client.mpv_view import MpvPlayerView
     monkeypatch.setattr(hdr_output, "presentation_supported", lambda app=None: True)
+    monkeypatch.setattr(hdr_output, "platform_kind", lambda app=None: "wayland")
+    monkeypatch.setattr(mpv_view, "HdrPresenter", _FailingPresenter)  # built and connected by the player
+
+    async def waited(*_):
+        pytest.fail("waited after the surface reported its failure")
+    monkeypatch.setattr(asyncio, "sleep", waited)
     moved, logged = [], []
     player = _player(
         hdr_output=False, _on_presenter=False, _load_generation=0, _hdr_stale_reported=False,
+        _presenter=None,
         window=lambda: SimpleNamespace(windowHandle=lambda: object()),
         _follow_auto_hdr=lambda *_: None, _wanted_surface=lambda: (True, HDR_DISPLAY),
         _move_to_widget=lambda: moved.append("widget"), _apply_output_target=lambda: None,
@@ -316,8 +328,9 @@ def test_a_surface_that_fails_its_set_up_plays_the_video_on_the_widget(monkeypat
         hdr_output_changed=SimpleNamespace(emit=lambda *args: None),
     )
     _bind(player, "_move_to_presenter", "_on_presenter_failed")
-    player._presenter = presenter = _FailingPresenter(player)
     asyncio.run(MpvPlayerView._prepare_surface(player))
+    presenter = player._presenter
+    assert isinstance(presenter, _FailingPresenter)
     assert moved == ["widget"] and player._presenter_broken
     assert "hide" in presenter.calls
     assert [args[2] for args in logged if args[0] == "error"] == [
