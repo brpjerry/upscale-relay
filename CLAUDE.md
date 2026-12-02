@@ -21,7 +21,10 @@ load-bearing), `docs/CLIENT_LINUX.md` (Linux setup), and
   (qasync, `relay-server-gui`; Windows, and Linux desktops with an SNI tray),
   with `autostart.py` (HKCU Run key / XDG autostart entry, GUI-only) and
   `logo.py` (runtime-drawn icon; regenerate `packaging/icon.ico` via
-  `packaging/make_icon.py` after changing it);
+  `packaging/make_icon.py` after changing it). With the packaged systemd user
+  unit installed (Linux), the tray controls that service instead of running a
+  server (`user_service.py`): it attaches or starts it, edits its `server.env`,
+  and Quit leaves it running;
   `server.py` stays Qt-import-free so the headless CLI is unaffected. The
   tray GUI wears the desktop client's look by importing `desktop_client.theme`
   and `desktop_client.widgets` (plus a few rules of its own in

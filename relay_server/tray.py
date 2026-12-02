@@ -8,6 +8,10 @@ The tray menu opens a configuration pane (execution provider, control port,
 media library folders, models folder, mDNS) that restarts the listeners in place
 when applied.
 
+On Linux with the packaged systemd user unit installed, the tray controls that
+service instead of running a server itself (``user_service.py``): it attaches
+to the running unit or starts it, and Quit leaves it running.
+
 The asyncio ``RelayServer`` and the Qt event loop are married with qasync, the
 same integration the desktop client uses. ``relay_server.server`` stays free of
 any Qt import so the headless ``relay-server`` CLI is unaffected.
@@ -53,11 +57,23 @@ from desktop_client.widgets import FlatSwitch, Spinner, StatusDot, WheelGuard
 
 from . import autostart
 from .gui_settings import ServerSettings, available_ep_choices
-from .instance_lock import AlreadyRunningError, acquire_instance_lock
+from .instance_lock import (
+    TRAY_LOCK_NAME,
+    AlreadyRunningError,
+    InstanceLock,
+    acquire_instance_lock,
+)
 from .logo import make_icon, paint_logo  # noqa: F401  (re-exported; tests import from here)
 from .display_mapping import DisplayMapper
 from .server import RelayServer
 from .server_id import load_or_create_server_id
+from .user_service import (
+    ServiceError,
+    ServiceSettings,
+    ServiceState,
+    UserService,
+    find_user_service,
+)
 
 log = logging.getLogger("relay.tray")
 
@@ -424,6 +440,10 @@ def configure_file_logging(enabled: bool) -> Path | None:
     return diagnostics_log_path()
 
 
+_SERVICE_POLL_S = 3.0
+# Longer than a failing server takes to fail again, so one that keeps
+# restarting is announced once.
+_SERVICE_STEADY_POLLS = 10
 _QUIT_STOP_TIMEOUT_S = 10.0
 _QUIT_EXIT_TIMEOUT_S = 25.0
 
@@ -513,6 +533,9 @@ class ServerController:
                 raise
             self.server = server
 
+    async def restart(self) -> None:
+        await self.start()
+
     async def stop(self) -> None:
         async with self._lifecycle_lock:
             await self._stop_locked()
@@ -521,6 +544,27 @@ class ServerController:
         if self.server is not None:
             await self.server.stop()
             self.server = None
+
+
+class ServiceController:
+    """The systemd user unit behind ``ServerController``'s lifecycle calls."""
+
+    server = None  # it runs in the unit's process
+
+    def __init__(self, service: UserService):
+        self.service = service
+
+    async def state(self) -> ServiceState:
+        return await asyncio.to_thread(self.service.state)
+
+    async def start(self) -> None:
+        await asyncio.to_thread(self.service.start)
+
+    async def restart(self) -> None:
+        await asyncio.to_thread(self.service.restart)
+
+    async def stop(self) -> None:
+        await asyncio.to_thread(self.service.stop)
 
 
 def _folder_row(edit: QLineEdit, dialog: QWidget) -> QWidget:
@@ -552,9 +596,12 @@ class ConfigDialog(QDialog):
 
     applied = Signal()
 
-    def __init__(self, settings: ServerSettings, parent: QWidget | None = None):
+    def __init__(
+        self, settings: ServerSettings | ServiceSettings, parent: QWidget | None = None,
+    ):
         super().__init__(parent)
         self._settings = settings
+        self._service = isinstance(settings, ServiceSettings)
         self.setWindowTitle(f"{_APP_NAME} — Configuration")
         self.setMinimumWidth(480)
         self.status_dot = StatusDot()
@@ -566,7 +613,11 @@ class ConfigDialog(QDialog):
         self.address_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
 
         self.ep_combo = QComboBox()
-        self.ep_combo.addItems(available_ep_choices())
+        # The unit's server activates its own runtime; this process has none to
+        # ask which providers exist.
+        self.ep_combo.addItems(
+            ("auto", "tensorrt", "cuda", "cpu") if self._service else available_ep_choices()
+        )
         self.port_spin = QSpinBox()
         self.port_spin.setRange(1, 65534)
         self.port_spin.setToolTip("The media listener uses the next port (control + 1).")
@@ -617,12 +668,27 @@ class ConfigDialog(QDialog):
 
         layout.addWidget(self.mdns_check)
         layout.addWidget(self.logging_check)
+        models_row = self.models_edit.parentWidget()
+        if self._service:
+            models_row.setEnabled(False)
+            models_row.setToolTip("The systemd unit sets the models folder.")
+            self.logging_check.hide()
         if autostart.is_supported():
             layout.addWidget(self.autostart_check)
         else:
             self.autostart_check.hide()
         layout.addSpacing(8)
 
+        if self._service:
+            hint = _label(
+                "Saved in server.env for the systemd user service, which logs to the journal.",
+                "faint",
+            )
+            hint.setToolTip(str(settings.path))
+            layout.addWidget(hint)
+        self.error_label = _label()
+        self.error_label.hide()
+        layout.addWidget(self.error_label)
         layout.addWidget(_label(
             "Applying settings restarts the server and disconnects active playback.", "faint",
         ))
@@ -646,7 +712,7 @@ class ConfigDialog(QDialog):
     def set_server_status(self, status: str, address: str, busy: bool = False) -> None:
         self.status_label.setText(status)
         self.address_label.setText(address)
-        self.apply_button.setEnabled(not busy)
+        self.apply_button.setEnabled(not busy and not (self._service and self._settings.error))
         self.busy_spinner.setVisible(busy)
         if busy:
             self.status_dot.set_state("warn")
@@ -660,6 +726,11 @@ class ConfigDialog(QDialog):
     def load(self) -> None:
         """Populate the fields from the persisted settings."""
         s = self._settings
+        if self._service:
+            s.load()
+            self._show_error(s.error)
+            if self.ep_combo.findText(s.ep) < 0:
+                self.ep_combo.addItem(s.ep)
         self.ep_combo.setCurrentText(s.ep)
         self.port_spin.setValue(s.port)
         self.library_list.clear()
@@ -669,6 +740,10 @@ class ConfigDialog(QDialog):
         self.logging_check.setChecked(s.file_logging)
         self._autostart_loaded = autostart.is_enabled()
         self.autostart_check.setChecked(self._autostart_loaded)
+
+    def _show_error(self, message: str | None) -> None:
+        self.error_label.setText(message or "")
+        self.error_label.setVisible(bool(message))
 
     def _add_library_folder(self) -> None:
         selected = self.library_list.currentItem()
@@ -692,6 +767,11 @@ class ConfigDialog(QDialog):
         if not self.apply_button.isEnabled():
             return
         s = self._settings
+        if self._service:
+            s.load()  # options added by hand while the pane was open survive
+            self._show_error(s.error)
+            if s.error:
+                return
         s.ep = self.ep_combo.currentText()
         s.port = self.port_spin.value()
         s.library_dirs = [
@@ -699,9 +779,16 @@ class ConfigDialog(QDialog):
             for index in range(self.library_list.count())
             if self.library_list.item(index).text().strip()
         ]
-        s.models_dir = self.models_edit.text().strip()
         s.mdns = self.mdns_check.isChecked()
-        s.file_logging = self.logging_check.isChecked()
+        if self._service:
+            try:
+                s.save()
+            except OSError as err:
+                self._show_error(f"Could not save {s.path}: {err}")
+                return
+        else:
+            s.models_dir = self.models_edit.text().strip()
+            s.file_logging = self.logging_check.isChecked()
         # Linux: only a change made here, since the desktop may have disabled
         # the entry while the pane was open. Windows: always, as before, so an
         # Apply from a moved or upgraded copy re-registers its own path (a
@@ -719,10 +806,20 @@ class ConfigDialog(QDialog):
 class TrayApp:
     """The tray icon, its menu, and the config pane wired to the controller."""
 
-    def __init__(self, settings: ServerSettings):
+    def __init__(
+        self, settings: ServerSettings | ServiceSettings, service: UserService | None = None,
+    ):
         self.settings = settings
-        self.controller = ServerController(settings)
-        self.controller.event_callback = self._server_event
+        self.service = service
+        if service is not None:
+            self.controller = ServiceController(service)
+        else:
+            self.controller = ServerController(settings)
+            self.controller.event_callback = self._server_event
+        self._watch_task: asyncio.Task | None = None
+        self._action_failed = False
+        self._failure_notified = False
+        self._steady_polls = 0
         self.dialog: ConfigDialog | None = None
         self._busy = False
         self._quitting = False
@@ -738,6 +835,9 @@ class TrayApp:
         self._configure_action.triggered.connect(self.open_config)
         self._restart_action = QAction(theme.icon(Icons.refresh), "Restart server", menu)
         self._restart_action.triggered.connect(lambda: asyncio.ensure_future(self.restart()))
+        self._stop_action = QAction(theme.icon(Icons.stop), "Stop server", menu)
+        self._stop_action.triggered.connect(lambda: asyncio.ensure_future(self.stop_service()))
+        self._stop_action.setVisible(service is not None)
         self._quit_action = QAction(theme.icon(Icons.close), "Quit", menu)
         self._quit_action.triggered.connect(lambda: asyncio.ensure_future(self.quit()))
         self._status_action = QAction(self._status, menu)
@@ -749,6 +849,7 @@ class TrayApp:
         menu.addSeparator()
         menu.addAction(self._configure_action)
         menu.addAction(self._restart_action)
+        menu.addAction(self._stop_action)
         menu.addSeparator()
         menu.addAction(self._quit_action)
         self.tray.setContextMenu(menu)
@@ -760,6 +861,9 @@ class TrayApp:
 
     async def start(self) -> None:
         """Start the server; on failure notify and open the config pane."""
+        if self.service is not None:
+            await self._start_service()
+            return
         self._set_status("Starting server…", busy=True)
         try:
             await self.controller.start()
@@ -776,18 +880,103 @@ class TrayApp:
         if self._busy:
             return
         self._set_status("Restarting server…", busy=True)
+        self._action_failed = False
+        self._failure_notified = False
         try:
-            await self.controller.start()
+            await self.controller.restart()
         except Exception as err:
             log.warning("server restart failed: %r", err)
+            self._action_failed = True
             self._set_status(f"Could not start: {err}")
             self._notify(f"Could not start: {err}", error=True)
             return
         self._set_status("Running")
         self._notify(f"Restarted on port {self.settings.port}")
 
+    # -- the systemd user unit --------------------------------------------------
+
+    async def _start_service(self) -> None:
+        """Attach to the unit, starting it if it is not running."""
+        self._set_status("Connecting to the server service…", busy=True)
+        try:
+            state = await self.controller.state()
+            if not state.started:
+                self._set_status("Starting server…", busy=True)
+                await self.controller.start()
+                state = await self.controller.state()
+                self._notify(f"Started the server service on port {self.settings.port}")
+            elif not state.failing:
+                self._notify("Connected to the running server service")
+        except ServiceError as err:
+            log.warning("server service start failed: %s", err)
+            self._action_failed = True
+            self._set_status(f"Could not start: {err}")
+            self._notify(f"Could not start: {err}", error=True)
+            self.open_config()
+        else:
+            self._busy = False
+            self._show_service_state(state)
+        self._watch_task = asyncio.ensure_future(self._watch_service())
+
+    async def stop_service(self) -> None:
+        if self._busy:
+            return
+        self._set_status("Stopping server…", busy=True)
+        self._action_failed = False
+        try:
+            await self.controller.stop()
+        except ServiceError as err:
+            log.warning("server service stop failed: %s", err)
+            self._set_status(f"Could not stop: {err}")
+            self._notify(f"Could not stop: {err}", error=True)
+            return
+        self._set_status("Stopped")
+
+    async def _watch_service(self) -> None:
+        """Follow the unit, whoever starts, stops or crashes it."""
+        while True:
+            await asyncio.sleep(_SERVICE_POLL_S)
+            if self._busy:
+                continue
+            try:
+                state = await self.controller.state()
+            except ServiceError as err:
+                log.warning("could not read the service state: %s", err)
+                continue
+            if not self._busy:  # an action may have begun meanwhile
+                self._show_service_state(state)
+
+    def _show_service_state(self, state: ServiceState) -> None:
+        self._steady_polls = self._steady_polls + 1 if state.active == "active" else 0
+        if self._steady_polls >= _SERVICE_STEADY_POLLS:
+            self._failure_notified = False
+        if state.failing:
+            status = (
+                "Could not keep the server running. See: "
+                f"journalctl --user -u {self.service.unit}"
+            )
+            # A server that cannot start fails again every few seconds.
+            if not self._failure_notified:
+                self._failure_notified = True
+                self._notify(status, error=True)
+        elif state.active == "active":
+            status = "Running"
+        elif state.started:
+            status = "Starting server…"
+        elif state.active == "deactivating":
+            status = "Stopping server…"
+        elif self._action_failed:
+            return  # keep saying why it is not running
+        else:
+            status = "Stopped"
+        if status != self._status:
+            self.settings.load()  # server.env may have changed with the restart
+            self._set_status(status)
+
     async def quit(self) -> None:
         """Stop the server and exit. Always available, and always ends.
+
+        The systemd service is left running: only the tray goes away.
 
         Quit used to be refused while a start/restart was in flight and then
         waited on the server without limit, so one stuck await left a process
@@ -798,6 +987,11 @@ class TrayApp:
         self._quitting = True
         log.info("quit requested (status: %s)", self._status)
         _arm_exit_watchdog()
+        if self.service is not None:
+            if self._watch_task is not None:
+                self._watch_task.cancel()
+            QApplication.quit()
+            return
         self._set_status("Stopping server…", busy=True)
         try:
             await asyncio.wait_for(self.controller.stop(), _QUIT_STOP_TIMEOUT_S)
@@ -821,6 +1015,10 @@ class TrayApp:
         self._address_action.setText(address)
         self.tray.setToolTip(f"{_APP_NAME}\n{status}\n{address}")
         self._restart_action.setEnabled(not busy)
+        if self.service is not None:
+            stopped = status == "Stopped"
+            self._restart_action.setText("Start server" if stopped else "Restart server")
+            self._stop_action.setEnabled(not busy and not stopped)
         if self.dialog is not None:
             self.dialog.set_server_status(status, address, busy)
 
@@ -913,6 +1111,17 @@ def _tray_available(*, autostarted: bool, wait_s: float = 60.0) -> bool:
         time.sleep(0.5)
 
 
+def _claim_instance(service: UserService | None) -> InstanceLock:
+    """The lock this tray holds: the server's when it runs the server itself,
+    its own when it controls the unit, whose server holds the server's."""
+    if service is None:
+        return acquire_instance_lock()
+    if service.state().active in ("inactive", "failed"):
+        # A relay-server started by hand would keep the unit failing.
+        acquire_instance_lock().release()
+    return acquire_instance_lock(name=TRAY_LOCK_NAME)
+
+
 def main() -> None:
     # Frozen-build smoke hook: reaching here means the entry script imported
     # relay_server.tray (and its deps) successfully, so exit 0 without any UI.
@@ -921,7 +1130,11 @@ def main() -> None:
     if "--check" in sys.argv[1:]:
         return
 
-    settings = ServerSettings()
+    service = find_user_service()
+    settings = (
+        ServerSettings() if service is None
+        else ServiceSettings(service.environment_file())
+    )
     setup_diagnostics(settings.file_logging)
 
     from qasync import QEventLoop
@@ -939,9 +1152,12 @@ def main() -> None:
     # the installer or contend for the GPU. Not in coroutine context yet, so
     # a modal box is safe here.
     try:
-        instance_lock = acquire_instance_lock()
-    except AlreadyRunningError as error:
-        QMessageBox.critical(None, _APP_NAME, str(error))
+        instance_lock = _claim_instance(service)
+    except (AlreadyRunningError, ServiceError) as error:
+        message = str(error)
+        if isinstance(error, AlreadyRunningError) and error.path.name == TRAY_LOCK_NAME:
+            message = f"{_APP_NAME} is already in the system tray."
+        QMessageBox.critical(None, _APP_NAME, message)
         sys.exit(1)
 
     if not _tray_available(autostarted=autostart.AUTOSTART_ARG in sys.argv[1:]):
@@ -956,13 +1172,14 @@ def main() -> None:
     asyncio.set_event_loop(loop)
 
     with loop:
-        runtime_ok, setup_dialog = loop.run_until_complete(
-            ensure_runtime_gui(settings.requested_ep)
-        )
-        if not runtime_ok:
-            return
+        if service is None:
+            runtime_ok, setup_dialog = loop.run_until_complete(
+                ensure_runtime_gui(settings.requested_ep)
+            )
+            if not runtime_ok:
+                return
 
-        tray = TrayApp(settings)
+        tray = TrayApp(settings, service)
         # start() never blocks (it awaits the listeners binding, then returns);
         # run the initial startup, then hand control to the tray event loop.
         loop.run_until_complete(tray.start())
