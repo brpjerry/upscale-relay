@@ -18,6 +18,9 @@ import sys
 from pathlib import Path
 
 _LOCK_NAME = "relay-server.lock"
+# Held by a tray that controls the systemd user unit: the unit's server holds
+# the server lock then, and a second tray must still refuse to start.
+TRAY_LOCK_NAME = "relay-server-tray.lock"
 _LOCK_OFFSET = 64  # past the PID text, see module docstring
 
 # The lock this process holds, so a second acquire (the frozen CLI entry takes
@@ -117,11 +120,13 @@ class InstanceLock:
         self.release()
 
 
-def acquire_instance_lock(directory: Path | None = None) -> InstanceLock:
+def acquire_instance_lock(
+    directory: Path | None = None, name: str = _LOCK_NAME,
+) -> InstanceLock:
     """Take the instance lock or raise :class:`AlreadyRunningError`."""
     global _held
     directory = lock_dir() if directory is None else directory
-    path = directory / _LOCK_NAME
+    path = directory / name
     if _held is not None and _held.path == path:
         return _held
     directory.mkdir(parents=True, exist_ok=True)

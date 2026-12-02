@@ -54,7 +54,7 @@ The server works without it: passthrough sessions need no inference, and it
 logs at startup how to install the runtime. A model session without it fails
 with the same instruction. A server that was already running picks the runtime
 up only when it restarts: `systemctl --user restart upscale-relay-server`, or
-quit and relaunch `relay-server-gui`.
+quit and relaunch a `relay-server-gui` that runs the server itself.
 
 The runtime is per Python minor version and stack. When Arch moves to a new
 Python minor version, first rebuild or replace every installed relay package
@@ -108,15 +108,38 @@ timings, as on Windows.
 `relay-server-gui` is the Windows tray app, which also runs on Linux desktops
 with a StatusNotifierItem tray (KDE, GNOME with the AppIndicator extension,
 waybar's `tray` module on Hyprland and Sway). It borrows the player's theme,
-so it needs `upscale-relay-client` installed too. It runs the server itself,
-so stop the user unit first (`systemctl --user disable --now
-upscale-relay-server`): only one server runs per user. Its models folder
-defaults to the unit's, `~/.local/share/upscale-relay/models`, and its
-settings (port, library folders) are its own. Unlike on Windows it
-asks before downloading the NVIDIA runtime, and "Not now" still starts the
-server for passthrough. "Start automatically when I sign in" writes an XDG
-autostart entry, `~/.config/autostart/upscale-relay-server.desktop`; at sign-in
-the tray waits up to a minute for the desktop's tray to appear.
+so it needs `upscale-relay-client` installed too.
+
+With the `upscale-relay-server` user unit installed, which the package does,
+the tray controls that service:
+
+- It attaches to the unit if it is running and starts it if it is not. It does
+  not enable it: `systemctl --user enable` still decides whether the server
+  starts at login without the tray.
+- The menu restarts and stops the unit. **Quit closes only the tray** and
+  leaves the server running. The status follows the unit, including a stop, a
+  restart or a crash that happened elsewhere.
+- The configuration pane edits `RELAY_SERVER_ARGS` in
+  `~/.config/upscale-relay/server.env` (execution provider, port, library
+  folders, mDNS), keeps every other option there, and restarts the unit. The
+  models folder is the unit's and is only shown.
+- The server logs to the journal (`journalctl --user -u upscale-relay-server`).
+  The notifications for connecting clients and playback come only from a server
+  the tray runs itself.
+
+A `relay-server` started by hand is neither the unit nor the tray's: the tray
+says it is running and exits.
+
+Without the unit (a source install, no systemd, or the unit masked with
+`systemctl --user mask upscale-relay-server`), the tray runs the server itself.
+Its models folder then defaults to the unit's,
+`~/.local/share/upscale-relay/models`, and its settings (port, library folders)
+are its own. Unlike on Windows it asks before downloading the NVIDIA runtime,
+and "Not now" still starts the server for passthrough.
+
+"Start automatically when I sign in" writes an XDG autostart entry for the
+tray, `~/.config/autostart/upscale-relay-server.desktop`; at sign-in the tray
+waits up to a minute for the desktop's tray to appear.
 
 ## Building the packages
 
