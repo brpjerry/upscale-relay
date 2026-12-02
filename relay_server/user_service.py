@@ -135,8 +135,10 @@ def _unquote_value(raw: str) -> str:
     value = raw.replace("\\\n", "").strip()
     if value[:1] in ("'", '"'):
         quote = value[0]
-        if len(value) < 2 or value[-1] != quote:
-            raise ValueError(f"{_VARIABLE} has an unbalanced quote")
+        # One quoted literal only: systemd joins several into one value.
+        literal = r"'[^']*'" if quote == "'" else r'"(?:\\.|[^"\\])*"'
+        if not re.fullmatch(literal, value):
+            raise ValueError(f"{_VARIABLE} has an unbalanced or unsupported quote")
         inner = value[1:-1]
         return inner if quote == "'" else re.sub(r'\\(["\\$`])', r"\1", inner)
     return re.sub(r"\\(.)", r"\1", value)
@@ -161,6 +163,9 @@ def replace_args_value(text: str, args: list[str]) -> str:
     after the file's own parser has removed one level of backslashes.
     """
     value = " ".join(_quote_argument(arg) for arg in args).replace("\\", "\\\\")
+    if value.startswith('"'):
+        # Unescaped, the file's parser would take it as quoting the whole value.
+        value = "\\" + value
     line = f"{_VARIABLE}={value}"
     matches = list(_ASSIGNMENT.finditer(text))
     if matches:

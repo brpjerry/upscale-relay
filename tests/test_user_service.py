@@ -109,6 +109,23 @@ def test_replacing_arguments_keeps_the_rest_of_the_file():
     assert replace_args_value("A=1", ["-v"]) == "A=1\nRELAY_SERVER_ARGS=-v\n"
 
 
+# Bugs caught: 1, False positives: 0
+def test_a_quoted_first_argument_is_not_taken_for_a_quoted_value():
+    # systemd 262 reads a value that starts with a quote as quoted whole, and
+    # split this path; an escaped leading quote keeps the words apart.
+    args = ["--ffmpeg=/opt/my ffmpeg/ffmpeg", "-v"]
+    text = replace_args_value("", args)
+    assert text.startswith('RELAY_SERVER_ARGS=\\"')
+    assert parse_args_value(text) == args
+
+
+# Bugs caught: 1, False positives: 0
+@pytest.mark.parametrize("value", ['"--library" "/mnt/My Films"', "'--ep' 'cuda'", '"--ep'])
+def test_values_systemd_would_run_together_are_refused(value):
+    with pytest.raises(ValueError):
+        parse_args_value(f"RELAY_SERVER_ARGS={value}\n")
+
+
 # Bugs caught: 0, False positives: 0
 def test_pane_edits_server_env_and_keeps_options_it_does_not_show(app, env_file):
     env_file.write_text(
@@ -222,6 +239,50 @@ def test_failed_unit_start_stays_visible(app, env_file, monkeypatch):
         tray.tray.hide()
 
 
+# Bugs caught: 1, False positives: 0
+def test_a_failed_start_is_forgotten_once_the_unit_runs(app, env_file, monkeypatch):
+    tray, _notes = _tray(FakeService(STOPPED, error="unit is broken"), env_file, monkeypatch)
+    try:
+        asyncio.run(_start(tray))
+        tray._show_service_state(RUNNING)  # started elsewhere
+        tray._show_service_state(STOPPED)  # and stopped there
+        assert tray._status == "Stopped"
+    finally:
+        tray.tray.hide()
+
+
+# Bugs caught: 1, False positives: 0
+def test_restart_announces_the_port_now_in_server_env(app, env_file, monkeypatch):
+    tray, notes = _tray(FakeService(RUNNING), env_file, monkeypatch)
+
+    async def scenario():
+        await _start(tray)
+        env_file.write_text("RELAY_SERVER_ARGS=--port 9100\n")  # edited by hand
+        await tray.restart()
+
+    try:
+        asyncio.run(scenario())
+        assert "9100" in notes[-1][0]
+        assert "9100" in tray._address_action.text()
+    finally:
+        tray.tray.hide()
+
+
+# Bugs caught: 1, False positives: 0
+@pytest.mark.parametrize("after", [RETRYING, ServiceState("loaded", "activating", "start-pre")])
+def test_a_start_still_settling_leaves_the_menu_usable(app, env_file, monkeypatch, after):
+    service = FakeService(STOPPED)
+    service.start = lambda: setattr(service, "current", after)
+    tray, notes = _tray(service, env_file, monkeypatch)
+    try:
+        asyncio.run(_start(tray))
+        assert tray._restart_action.isEnabled()
+        if after.failing:  # no "Started" beside the failure
+            assert [error for _text, error in notes] == [True]
+    finally:
+        tray.tray.hide()
+
+
 # Bugs caught: 0, False positives: 0
 def test_a_server_that_keeps_failing_is_announced_once(app, env_file, monkeypatch):
     # Restart=on-failure retries every 5 s and never reaches "failed".
@@ -242,7 +303,7 @@ def test_a_server_that_keeps_failing_is_announced_once(app, env_file, monkeypatc
 
 
 # Bugs caught: 0, False positives: 0
-def test_instance_claims(app):
+def test_instance_claims():
     server_lock = acquire_instance_lock()
     # Someone's own relay-server: starting the unit would only fail in a loop.
     # (This process holds the lock, so a fresh one stands in for the tray.)

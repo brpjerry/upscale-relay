@@ -879,7 +879,8 @@ class TrayApp:
     async def restart(self) -> None:
         if self._busy:
             return
-        self._set_status("Restarting server…", busy=True)
+        starting = self.service is not None and self._status == "Stopped"
+        self._set_status("Starting server…" if starting else "Restarting server…", busy=True)
         self._action_failed = False
         self._failure_notified = False
         try:
@@ -890,8 +891,10 @@ class TrayApp:
             self._set_status(f"Could not start: {err}")
             self._notify(f"Could not start: {err}", error=True)
             return
+        if self.service is not None:
+            self.settings.load()  # server.env may have been edited by hand
         self._set_status("Running")
-        self._notify(f"Restarted on port {self.settings.port}")
+        self._notify(f"{'Started' if starting else 'Restarted'} on port {self.settings.port}")
 
     # -- the systemd user unit --------------------------------------------------
 
@@ -904,7 +907,8 @@ class TrayApp:
                 self._set_status("Starting server…", busy=True)
                 await self.controller.start()
                 state = await self.controller.state()
-                self._notify(f"Started the server service on port {self.settings.port}")
+                if not state.failing:
+                    self._notify(f"Started the server service on port {self.settings.port}")
             elif not state.failing:
                 self._notify("Connected to the running server service")
         except ServiceError as err:
@@ -914,7 +918,6 @@ class TrayApp:
             self._notify(f"Could not start: {err}", error=True)
             self.open_config()
         else:
-            self._busy = False
             self._show_service_state(state)
         self._watch_task = asyncio.ensure_future(self._watch_service())
 
@@ -969,7 +972,8 @@ class TrayApp:
             return  # keep saying why it is not running
         else:
             status = "Stopped"
-        if status != self._status:
+        self._action_failed = False
+        if status != self._status or self._busy:
             self.settings.load()  # server.env may have changed with the restart
             self._set_status(status)
 
