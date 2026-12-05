@@ -1,9 +1,10 @@
 # Quality tier notes
 
 **Hardware decode status:** the client uses `hwdec=auto-safe` on Windows
-and, on Linux, zero-copy VA-API on Intel GPUs (`vaapi,auto-copy-safe`),
-zero-copy NVDEC on NVIDIA GPUs (`nvdec,auto-copy-safe`), and copy-back
-`auto-copy-safe` elsewhere (NVDEC/D3D11 on Windows, VA-API/NVDEC on Linux) —
+and chooses its Linux default from the PCI vendor of `renderD128`
+(`/sys/class/drm/renderD128/device/vendor`): Intel selects
+`vaapi,auto-copy-safe`, NVIDIA selects `nvdec,auto-copy-safe`, and any other or
+unreadable vendor selects copy-back `auto-copy-safe`. Hardware decoding
 benefits the HEVC tiers; FFV1 has
 no hardware decoder anywhere (codec-inherent). Server-side NVDEC source
 decode is opt-in (`RELAY_NVDEC=1`): running it concurrently with NVENC encode
@@ -108,8 +109,7 @@ Operational findings:
   comfortable for 24/30 fps content on desktop. Android intentionally does not
   support FFV1 because no hardware decoder exists and sustained software
   decode would increase battery drain and thermals. Android supports the bandwidth-labeled HEVC ladder and True Lossless HEVC instead (see [https://github.com/brpjerry/upscale-relay-android/blob/main/docs/ANDROID_CLIENT.md](https://github.com/brpjerry/upscale-relay-android/blob/main/docs/ANDROID_CLIENT.md)).
-- mpv uses `hwdec=auto-safe` on Windows; on Linux `vaapi,auto-copy-safe` on Intel GPUs,
-  `nvdec,auto-copy-safe` on NVIDIA GPUs, and `auto-copy-safe` elsewhere. `relay-desktop --no-hwdec` forces
+- `relay-desktop --no-hwdec` forces
   software decode for comparison; the client telemetry reports the decoder
   mpv actually selected.
 - Real lossless bitrate scales with content complexity; anime tends lower,

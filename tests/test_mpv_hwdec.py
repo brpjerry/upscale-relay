@@ -66,6 +66,30 @@ def test_an_unreadable_render_node_reads_as_no_vendor(monkeypatch):
     assert mpv_view._render_hwdec_mode(False, "linux", {}) == "auto-copy-safe"
 
 
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize(("vendor_text", "expected"), [
+    ("0x8086\n", "vaapi,auto-copy-safe"),
+    ("0x10de\n", "nvdec,auto-copy-safe"),
+    ("0x1002\n", "auto-copy-safe"),
+])
+def test_render_node_sysfs_lookup_selects_linux_hwdec(monkeypatch, vendor_text, expected):
+    from desktop_client import mpv_view
+
+    seen_paths = []
+
+    class FakePath:
+        def __init__(self, path):
+            self._path = str(path)
+            seen_paths.append(self._path)
+
+        def read_text(self):
+            return vendor_text
+
+    monkeypatch.setattr(mpv_view, "Path", FakePath)
+    assert mpv_view._render_hwdec_mode(False, "linux", {}) == expected
+    assert seen_paths == ["/sys/class/drm/renderD128/device/vendor"]
+
+
 def _freezable(**fields):
     from types import SimpleNamespace
 

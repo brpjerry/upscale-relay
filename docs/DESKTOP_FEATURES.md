@@ -91,7 +91,7 @@ of 46.0. It costs more elsewhere:
   marginal for 30p.
 - **On the Lunar Lake laptop**, fullscreen playback on battery drew 7.24 W
   instead of 7.10 with zero-copy decoding, the Intel default. With copy-back
-  decoding (other GPUs, or `RELAY_HWDEC=auto-copy-safe`) it drew 8.44 W
+  decoding (`RELAY_HWDEC=auto-copy-safe`) it drew 8.44 W
   instead of 7.97, most of the difference spent copying twice the bytes back
   from the GPU.
 

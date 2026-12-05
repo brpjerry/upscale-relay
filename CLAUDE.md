@@ -300,7 +300,7 @@ their volume, panscan, tracks and delays.
   verified 2026-12-04 on the RTX 5090 / driver 620.73.04 under Wayland and
   XWayland: 136 relay seek/restart/fullscreen/sidebar actions across 8-bit
   lossless and 10-bit streams, 41 natural 10-bit EOF teardowns, HDR10 and FFV1
-  fallback all ran clean with 0 drops; client CPU fell 42-71% and GPU power
+  fallback all ran clean with 0 errors; client CPU fell 42-71% and GPU power
   dropped 1.2-3.4 W). Other Linux GPUs keep copy-back (`auto-copy-safe`;
   their zero-copy paths are untested). Measured in the player on battery
   (2026-11-03, fullscreen, a 2880x1620 relay stream): zero-copy drew 7.10 W

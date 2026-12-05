@@ -72,7 +72,7 @@ For hardware decode of the HEVC tiers (optional but recommended), install
 your GPU's VA-API/NVDEC userspace:
 - Intel: `intel-media-va-driver-non-free` (Ubuntu) / `intel-media-driver`
 - AMD: `mesa-va-drivers`
-- NVIDIA: the proprietary driver includes NVDEC; the embedded player decodes zero-copy there (`hwdec=nvdec,auto-copy-safe`).
+- NVIDIA: the proprietary driver includes NVDEC.
 
 FFV1 has no hardware decoder on any platform — it always decodes on the CPU.
 With libmpv older than 0.38 (including Ubuntu 24.04's 0.37), FFV1 relay streams
@@ -80,10 +80,12 @@ use libavformat's Matroska demuxer because the native mpv demuxer does not
 recognize the `V_FFV1` tag emitted by newer FFmpeg. This per-stream override
 preserves absolute timestamps and does not change ordinary local playback.
 
-On Intel and NVIDIA GPUs the embedded Qt/OpenGL player decodes zero-copy
-(`hwdec=vaapi,auto-copy-safe` on Intel, `hwdec=nvdec,auto-copy-safe` on NVIDIA):
-mpv renders the decoded surfaces where they are, which saves the copy of every
-frame:
+The embedded Qt/OpenGL player chooses its Linux default from the PCI vendor of
+`renderD128` (`/sys/class/drm/renderD128/device/vendor`): `vaapi,auto-copy-safe`
+for Intel and `nvdec,auto-copy-safe` for NVIDIA. On hybrid systems, Qt can
+render on a different GPU than `renderD128` (use `RELAY_HWDEC` to override).
+When direct hardware decoding succeeds, mpv keeps decoded frames in GPU memory
+for rendering, avoiding a round trip through system memory for each frame:
 - On a Lunar Lake laptop, fullscreen playback drew 0.87 W less at 8 bits and
   1.20 W less at 10 (11% and 14%), and the player's CPU use fell from 44-54% to
   17-18%.

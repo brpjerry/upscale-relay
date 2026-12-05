@@ -156,7 +156,7 @@ def _render_hwdec_mode(no_hwdec: bool, platform: str | None = None, environ=None
     if not platform.startswith("linux"):
         return "auto-safe"
     vendor = _gpu_vendor() if vendor == "read" else vendor
-    return _LINUX_ZERO_COPY.get(vendor.strip().lower(), "auto-copy-safe") if vendor else "auto-copy-safe"
+    return _LINUX_ZERO_COPY.get((vendor or "").strip().lower(), "auto-copy-safe")
 
 
 def _zero_copy(mode: str) -> bool:
