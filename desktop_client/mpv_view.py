@@ -115,10 +115,16 @@ _HDR_RECHECK_TICKS = 6  # stats ticks (0.5 s)
 _AUTO_HDR_TIMEOUT_S = 5.0
 
 
-def _vaapi_vendor() -> str | None:
-    """PCI vendor of the first render node, e.g. 0x8086 for Intel: the GPU
-    that decodes on a single-GPU machine (mpv's render API takes its VA
-    display from the window system's); None where it cannot be read."""
+_LINUX_ZERO_COPY = {
+    "0x8086": "vaapi,auto-copy-safe",
+    "0x10de": "nvdec,auto-copy-safe",
+}
+
+
+def _gpu_vendor() -> str | None:
+    """PCI vendor of the first render node, e.g. 0x8086 for Intel or 0x10de
+    for NVIDIA: the GPU that decodes on a single-GPU machine; None where it
+    cannot be read."""
     try:
         return Path("/sys/class/drm/renderD128/device/vendor").read_text().strip().lower()
     except OSError:
@@ -129,15 +135,16 @@ def _render_hwdec_mode(no_hwdec: bool, platform: str | None = None, environ=None
                        vendor: str | None = "read") -> str:
     """Return the hardware decode mode for the embedded render path.
 
-    Linux on an Intel GPU decodes zero-copy (VA-API surfaces rendered where
-    they are), falling back to copy-back. Zero-copy is safe there only
+    Linux decodes zero-copy on Intel (VA-API) and NVIDIA (NVDEC) GPUs,
+    falling back to copy-back (`auto-copy-safe`). Zero-copy is safe there
     because the player never lets mpv redraw a frame across a stop
-    (MpvPlayerView._freeze_picture): without that, iHD crashed in paintGL ->
-    mpv_render_context_render -> vaSyncSurface on a retired surface. Copy-back
-    cost the Lunar Lake laptop 0.87 W (8-bit) and 1.20 W (10-bit) of
-    fullscreen playback power. Other Linux GPUs keep copy-back (their
-    zero-copy paths are untested), and other platforms mpv's safe automatic
-    selection.
+    (MpvPlayerView._freeze_picture): without that, Intel's iHD crashed in
+    paintGL -> mpv_render_context_render -> vaSyncSurface on a retired
+    surface. Copy-back cost the Lunar Lake laptop 0.87 W (8-bit) and 1.20 W
+    (10-bit) of fullscreen playback power, and cost the RTX 5090 desktop
+    1.2-3.4 W of GPU power and roughly 2-3x the client CPU at 4K. Other Linux
+    GPUs keep copy-back (their zero-copy paths are untested), and other
+    platforms mpv's safe automatic selection.
     RELAY_HWDEC names another mpv hwdec mode, for testing.
     """
     if no_hwdec:
@@ -148,8 +155,8 @@ def _render_hwdec_mode(no_hwdec: bool, platform: str | None = None, environ=None
     platform = platform or sys.platform
     if not platform.startswith("linux"):
         return "auto-safe"
-    vendor = _vaapi_vendor() if vendor == "read" else vendor
-    return "vaapi,auto-copy-safe" if vendor == "0x8086" else "auto-copy-safe"
+    vendor = _gpu_vendor() if vendor == "read" else vendor
+    return _LINUX_ZERO_COPY.get((vendor or "").strip().lower(), "auto-copy-safe")
 
 
 def _zero_copy(mode: str) -> bool:
@@ -625,9 +632,9 @@ class MpvPlayerView(QOpenGLWidget):
             if pictures:
                 extra["screenshot_dir"] = pictures
             # Hardware decode for the HEVC tiers; FFV1 has no hw decoder and
-            # mpv falls back silently. Zero-copy on Intel under Linux, which
-            # needs _freeze_picture; copy-back on other Linux GPUs
-            # (_render_hwdec_mode). --no-hwdec disables.
+            # mpv falls back silently. Zero-copy on Intel and NVIDIA under
+            # Linux, which needs _freeze_picture; copy-back on other Linux
+            # GPUs (_render_hwdec_mode). --no-hwdec disables.
             extra["hwdec"] = _render_hwdec_mode(self.options.no_hwdec)
             self._freeze_on_stop = sys.platform.startswith("linux") and _zero_copy(extra["hwdec"])
             # OSC is OFF by default: it's a LuaJIT script that re-initializes

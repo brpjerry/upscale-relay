@@ -95,9 +95,9 @@ flags:
   screen), or never uses the surface.
 - `RELAY_HDR_WINDOWS=1` enables the Windows D3D11 prototype.
 - `RELAY_HWDEC=<mpv hwdec>` replaces the player's hardware decode mode, for
-  testing: `auto-copy-safe` for copy-back on an Intel laptop, `vaapi` for
-  zero-copy elsewhere (`tools/hwdec_stress.py` drives the window through
-  seeks, restarts and fullscreen with it).
+  testing: `auto-copy-safe` for copy-back on an Intel or NVIDIA Linux box,
+  `vaapi` for zero-copy elsewhere (`tools/hwdec_stress.py` drives the window
+  through seeks, restarts and fullscreen with it).
 - `RELAY_RENDERER=gpu-next` asks libmpv's render API for its gpu-next
   renderer (mpv >= 0.43, falling back to gpu if it does not start). The
   player otherwise pins `gpu`, which mpv 0.43 no longer defaults to: every
@@ -296,7 +296,12 @@ their volume, panscan, tracks and delays.
   session restarts, the HDR surface, local loads) ran clean, and so did 333
   natural ends of file, which no freeze precedes (8- and 10-bit HEVC,
   `hwdec_stress.py --local FILE --eof`; the unfixed build crashed after ~150
-  stops). Other Linux GPUs keep copy-back (`auto-copy-safe`;
+  stops). NVIDIA GPUs on Linux also decode zero-copy (`nvdec,auto-copy-safe`,
+  verified 2026-12-04 on the RTX 5090 / driver 620.73.04 under Wayland and
+  XWayland: 136 relay seek/restart/fullscreen/sidebar actions across 8-bit
+  lossless and 10-bit streams, 41 natural 10-bit EOF teardowns, HDR10 and FFV1
+  fallback all ran clean with 0 errors; client CPU fell 42-71% and GPU power
+  dropped 1.2-3.4 W). Other Linux GPUs keep copy-back (`auto-copy-safe`;
   their zero-copy paths are untested). Measured in the player on battery
   (2026-11-03, fullscreen, a 2880x1620 relay stream): zero-copy drew 7.10 W
   at 8 bits and 7.24 W at 10, copy-back 7.97 and 8.44 W, and the client's

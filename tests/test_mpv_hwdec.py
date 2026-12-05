@@ -12,7 +12,13 @@ def test_linux_on_intel_decodes_zero_copy_with_copy_back_to_fall_back_on():
     assert _render_hwdec_mode(False, "linux", {}, vendor="0x8086") == "vaapi,auto-copy-safe"
 
 
-@pytest.mark.parametrize("vendor", ["0x10de", "0x1002", None])
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("vendor", ["0x10de", "0x10DE", " 0x10de\n"])
+def test_linux_on_nvidia_decodes_zero_copy_with_copy_back_to_fall_back_on(vendor):
+    assert _render_hwdec_mode(False, "linux", {}, vendor=vendor) == "nvdec,auto-copy-safe"
+
+
+@pytest.mark.parametrize("vendor", ["0x1002", None, ""])
 def test_other_linux_gpus_keep_copy_back(vendor):
     assert _render_hwdec_mode(False, "linux", {}, vendor=vendor) == "auto-copy-safe"
 
@@ -28,12 +34,14 @@ def test_no_hwdec_always_forces_software_decode():
 
 def test_relay_hwdec_names_another_mode_for_testing():
     assert _render_hwdec_mode(False, "linux", {"RELAY_HWDEC": "auto-copy-safe"}, vendor="0x8086") == "auto-copy-safe"
+    assert _render_hwdec_mode(False, "linux", {"RELAY_HWDEC": "auto-copy-safe"}, vendor="0x10de") == "auto-copy-safe"
     assert _render_hwdec_mode(False, "linux", {"RELAY_HWDEC": " "}, vendor=None) == "auto-copy-safe"
     assert _render_hwdec_mode(True, "linux", {"RELAY_HWDEC": "vaapi"}) == "no"  # --no-hwdec wins
 
 
 @pytest.mark.parametrize(("mode", "expected"), [
-    ("vaapi", True), ("auto-safe", True), ("vaapi,auto-copy-safe", True),
+    ("vaapi", True), ("nvdec", True), ("auto-safe", True),
+    ("vaapi,auto-copy-safe", True), ("nvdec,auto-copy-safe", True),
     ("nvdec-copy,vaapi", True), ("nvdec-copy,vaapi-copy", False),
     ("auto-copy-safe", False), ("vaapi-copy", False), ("no", False), ("", False),
 ])
@@ -54,8 +62,32 @@ def test_an_unreadable_render_node_reads_as_no_vendor(monkeypatch):
             raise FileNotFoundError
 
     monkeypatch.setattr(mpv_view, "Path", Missing)
-    assert mpv_view._vaapi_vendor() is None
+    assert mpv_view._gpu_vendor() is None
     assert mpv_view._render_hwdec_mode(False, "linux", {}) == "auto-copy-safe"
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize(("vendor_text", "expected"), [
+    ("0x8086\n", "vaapi,auto-copy-safe"),
+    ("0x10de\n", "nvdec,auto-copy-safe"),
+    ("0x1002\n", "auto-copy-safe"),
+])
+def test_render_node_sysfs_lookup_selects_linux_hwdec(monkeypatch, vendor_text, expected):
+    from desktop_client import mpv_view
+
+    seen_paths = []
+
+    class FakePath:
+        def __init__(self, path):
+            self._path = str(path)
+            seen_paths.append(self._path)
+
+        def read_text(self):
+            return vendor_text
+
+    monkeypatch.setattr(mpv_view, "Path", FakePath)
+    assert mpv_view._render_hwdec_mode(False, "linux", {}) == expected
+    assert seen_paths == ["/sys/class/drm/renderD128/device/vendor"]
 
 
 def _freezable(**fields):
