@@ -30,10 +30,6 @@ ROOT = Path(__file__).resolve().parents[2]
 ARCH = ROOT / "packaging" / "arch"
 SOURCE_DIR = "upscale-relay"
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
-PKGREL_RE = re.compile(r"^[1-9][0-9]*(?:\.[0-9]+)?\Z")
-PRERELEASE_TAG_RE = re.compile(
-    r"^v(?P<ver>[0-9]+(?:\.[0-9]+)*)-(?P<pre>(?:alpha|beta|rc)(?:\.[0-9]+|[0-9]+)?)\Z"
-)
 
 # part: (package name, description, modules, commands, data files)
 PARTS = {
@@ -148,50 +144,6 @@ def _source_revision() -> str:
     return commit
 
 
-def _pep440_variants(ver: str, pre: str) -> set[str]:
-    compact = pre.replace(".", "")
-    variants = {f"{ver}-{pre}", f"{ver}{compact}"}
-    for prefix, short in (("alpha", "a"), ("beta", "b"), ("rc", "rc")):
-        if compact.startswith(prefix):
-            suffix = compact[len(prefix) :]
-            variants.add(f"{ver}{short}{suffix or '0'}")
-    return variants
-
-
-def _resolve_tag_and_pkgrel(
-    version: str, tag: str | None, pkgrel: str | None
-) -> str:
-    resolved_pkgrel = pkgrel if pkgrel is not None else os.environ.get("PKGBUILD_PKGREL", "").strip()
-    tag_pkgrel: str | None = None
-
-    if tag is not None:
-        rebuild_match = re.fullmatch(
-            rf"v{re.escape(version)}-(?P<rel>[2-9]|[1-9][0-9]+)", tag
-        )
-        pre_match = PRERELEASE_TAG_RE.match(tag)
-        if tag == f"v{version}":
-            tag_pkgrel = "1"
-        elif rebuild_match:
-            tag_pkgrel = rebuild_match.group("rel")
-        elif pre_match and version in _pep440_variants(
-            pre_match.group("ver"), pre_match.group("pre")
-        ):
-            tag_pkgrel = "1"
-        else:
-            raise ValueError(f"Release tag {tag!r} does not match project version {version!r}")
-
-    if resolved_pkgrel:
-        if not PKGREL_RE.match(resolved_pkgrel):
-            raise ValueError(f"Unsupported pacman pkgrel: {resolved_pkgrel!r}")
-        if tag_pkgrel is not None and resolved_pkgrel != tag_pkgrel:
-            raise ValueError(
-                f"Release tag {tag!r} expects pkgrel {tag_pkgrel!r}, got {resolved_pkgrel!r}"
-            )
-        return resolved_pkgrel
-
-    return tag_pkgrel or "1"
-
-
 def _source_bytes(path: Path) -> bytes:
     target = path.resolve(strict=True)
     if not target.is_relative_to(ROOT.resolve()):
@@ -212,20 +164,14 @@ def _add_bytes(archive: tarfile.TarFile, name: str, data: bytes, *, mtime: int) 
     archive.addfile(info, io.BytesIO(data))
 
 
-def prepare(
-    destination: Path, tag: str | None = None, pkgrel: str | None = None
-) -> None:
+def prepare(destination: Path, tag: str | None = None) -> None:
     metadata = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     version = metadata["project"]["version"]
-    effective_pkgrel = _resolve_tag_and_pkgrel(version, tag, pkgrel)
-    prerelease = PRERELEASE_TAG_RE.fullmatch(tag or "") or PRERELEASE_TAG_RE.fullmatch(
-        f"v{version}"
-    )
-    pkgver = version
-    if prerelease:
-        pkgver = prerelease["ver"] + prerelease["pre"].replace(".", "")
+    pkgver = re.sub(r"-(alpha|beta|rc)\.?([0-9]*)$", r"\1\2", version)
     if not re.fullmatch(r"[0-9][A-Za-z0-9.]*", pkgver):
-        raise ValueError(f"Unsupported pacman release version: {pkgver!r}")
+        raise ValueError(f"Unsupported pacman release version: {version!r}")
+    if tag is not None and tag != f"v{version}":
+        raise ValueError(f"Release tag {tag!r} does not match project version {version!r}")
     source_revision = _source_revision()
     mtime = _source_date_epoch()
 
@@ -269,7 +215,7 @@ def prepare(
     recipe = (ARCH / "PKGBUILD.in").read_text(encoding="utf-8")
     replacements = {
         "VERSION": pkgver,
-        "PKGREL": effective_pkgrel,
+        "PKGREL": "1",
         "PYTHON_MIN": f"{sys.version_info.major}.{sys.version_info.minor}",
         "PYTHON_MAX": f"{sys.version_info.major}.{sys.version_info.minor + 1}",
         "SHA256": hashlib.sha256(archive_path.read_bytes()).hexdigest(),
@@ -287,13 +233,6 @@ def prepare(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
-    parser.add_argument(
-        "--tag",
-        help="validate a release, prerelease, or Arch rebuild tag against the project version",
-    )
-    parser.add_argument(
-        "--pkgrel",
-        help="Arch package release number (defaults to PKGBUILD_PKGREL, the tag's pkgrel, or 1)",
-    )
+    parser.add_argument("--tag", help="require an exact match with the release version")
     args = parser.parse_args()
-    prepare(args.destination, args.tag, args.pkgrel)
+    prepare(args.destination, args.tag)

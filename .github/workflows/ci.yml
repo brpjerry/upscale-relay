@@ -92,17 +92,16 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Build Arch Linux packages
-        uses: brpjerry/workflows/actions/arch-build@087c3641dcdb1bdb30f7f7c556433b45c75442eb
+        uses: brpjerry/workflows/actions/arch-build@be3d609ba3bac242ce7d7badbd2eed3fb5e75e22
         with:
           pkgbuild-dir: packaging/arch
           output-dir: dist
           source-mode: prepare
-          prepare-cmd: 'python3 packaging/arch/prepare.py /build ${RELEASE_TAG:+--tag "$RELEASE_TAG"}'
-          tag: ${{ inputs.tag }}
+          prepare-cmd: 'python packaging/arch/prepare.py /build'
           pkgver: ${{ inputs.pkgver }}
           pkgrel: ${{ inputs.pkgrel }}
       - name: Verify Arch client packages
-        uses: brpjerry/workflows/actions/arch-check@087c3641dcdb1bdb30f7f7c556433b45c75442eb
+        uses: brpjerry/workflows/actions/arch-check@be3d609ba3bac242ce7d7badbd2eed3fb5e75e22
         with:
           packages-dir: dist
           packages: 'upscale-relay-common-*.pkg.tar.zst upscale-relay-client-*.pkg.tar.zst'
@@ -111,7 +110,7 @@ jobs:
           check-source-revision: 'true'
           check-license: 'false'
       - name: Verify Arch server packages (standalone)
-        uses: brpjerry/workflows/actions/arch-check@087c3641dcdb1bdb30f7f7c556433b45c75442eb
+        uses: brpjerry/workflows/actions/arch-check@be3d609ba3bac242ce7d7badbd2eed3fb5e75e22
         with:
           packages-dir: dist
           packages: 'upscale-relay-common-*.pkg.tar.zst upscale-relay-server-*.pkg.tar.zst'
@@ -126,7 +125,7 @@ jobs:
           check-source-revision: 'true'
           check-license: 'false'
       - name: Verify Arch server + client integration
-        uses: brpjerry/workflows/actions/arch-check@087c3641dcdb1bdb30f7f7c556433b45c75442eb
+        uses: brpjerry/workflows/actions/arch-check@be3d609ba3bac242ce7d7badbd2eed3fb5e75e22
         with:
           packages-dir: dist
           packages: 'upscale-relay-common-*.pkg.tar.zst upscale-relay-client-*.pkg.tar.zst upscale-relay-server-*.pkg.tar.zst'
