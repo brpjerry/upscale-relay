@@ -2,12 +2,13 @@
 pkgbase=upscale-relay
 pkgname=(upscale-relay-common upscale-relay-client upscale-relay-server)
 pkgver=@VERSION@
-pkgrel=1
+pkgrel=@PKGREL@
 pkgdesc='Video upscaling on a GPU server, streamed to a player'
 arch=('x86_64')
 url='https://github.com/brpjerry/upscale-relay'
 # The upstream repository does not currently declare a license.
 license=('unknown')
+options=('!debug')
 makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
 source=('upscale-relay.tar.gz')
 sha256sums=('@SHA256@')
@@ -33,6 +34,8 @@ package_upscale-relay-common() {
   depends=("${_python[@]}" 'python-av')
   cd "$srcdir/upscale-relay/common"
   /usr/bin/python -m installer --destdir="$pkgdir" dist/*.whl
+  install -Dm644 "$srcdir/upscale-relay/.source-revision" \
+    "$pkgdir/usr/share/doc/upscale-relay-common/source-revision"
 }
 
 package_upscale-relay-client() {
@@ -48,6 +51,8 @@ package_upscale-relay-client() {
   /usr/bin/python -m installer --destdir="$pkgdir" dist/*.whl
   install -Dm644 upscale-relay-client.desktop \
     "$pkgdir/usr/share/applications/upscale-relay-client.desktop"
+  install -Dm644 "$srcdir/upscale-relay/.source-revision" \
+    "$pkgdir/usr/share/doc/upscale-relay-client/source-revision"
 }
 
 package_upscale-relay-server() {
@@ -75,4 +80,6 @@ package_upscale-relay-server() {
   /usr/bin/python -m installer --destdir="$pkgdir" dist/*.whl
   install -Dm644 upscale-relay-server.service \
     "$pkgdir/usr/lib/systemd/user/upscale-relay-server.service"
+  install -Dm644 "$srcdir/upscale-relay/.source-revision" \
+    "$pkgdir/usr/share/doc/upscale-relay-server/source-revision"
 }

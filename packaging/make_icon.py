@@ -1,7 +1,7 @@
 """Regenerate ``packaging/icon.ico`` from the tray logo drawing.
 
 The .ico is checked in and embedded into the frozen exes by PyInstaller's
-``--icon`` flag (see .github/workflows/release.yml), so the release workflow
+``--icon`` flag (see .github/workflows/ci.yml), so the release workflow
 never has to render it. Run this manually after changing ``paint_logo`` in
 ``relay_server.logo``:
 

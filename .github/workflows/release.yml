@@ -2,134 +2,46 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: Release tag (e.g. v0.26.4-2). For tags predating reusable CI, dispatch with that tag as the workflow ref.
         required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  arch-packages:
-    uses: ./.github/workflows/arch-packages.yml
+  preflight:
+    uses: brpjerry/workflows/.github/workflows/release-preflight.yml@be3d609ba3bac242ce7d7badbd2eed3fb5e75e22
     with:
-      ref: refs/tags/${{ github.event.inputs.tag || github.ref_name }}
-      tag: ${{ github.event.inputs.tag || github.ref_name }}
+      dispatch-tag: ${{ inputs.tag }}
+      manifest-path: pyproject.toml
+      require-notes: true
 
-  windows-server:
-    runs-on: windows-latest
-    env:
-      TAG: ${{ github.event.inputs.tag || github.ref_name }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: refs/tags/${{ github.event.inputs.tag || github.ref_name }}
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
-      - name: Install lightweight server build dependencies
-        run: python -m pip install ".[server-gui]" pyinstaller
-      - name: Build console server binary
-        run: >
-          pyinstaller --noconfirm --onedir --console
-          --name upscale-relay-server
-          --icon packaging/icon.ico
-          --collect-all pip
-          --collect-submodules zeroconf
-          packaging/server_entry.py
-      - name: Build tray-GUI server binary
-        run: >
-          pyinstaller --noconfirm --onedir --windowed
-          --name upscale-relay-server-gui
-          --icon packaging/icon.ico
-          --collect-all pip
-          --collect-submodules zeroconf
-          --collect-submodules relay_server
-          packaging/server_gui_entry.py
-      - name: Smoke test (console)
-        shell: pwsh
-        run: |
-          $exe = "dist/upscale-relay-server/upscale-relay-server.exe"
-          & $exe --help
-          & $exe --upscale-infer-worker --check
-          if ($LASTEXITCODE -ne 0) { throw "console worker dispatch check failed" }
-          & $exe --upscale-infer-worker --onnx-check
-          if ($LASTEXITCODE -ne 0) { throw "console packaged ONNX check failed" }
-          & $exe --check-nvidia-runtime-installer
-          if ($LASTEXITCODE -ne 0) { throw "console runtime installer check failed" }
-          $target = Join-Path $env:RUNNER_TEMP "console-pip-smoke"
-          & $exe --smoke-nvidia-runtime-installer $target
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$target/humanfriendly")) {
-            throw "console frozen pip smoke failed"
-          }
-      - name: Smoke test (GUI import check)
-        shell: pwsh
-        timeout-minutes: 3
-        run: |
-          # --windowed exe: reaching exit 0 proves relay_server.tray and its
-          # deps are bundled. A missing module instead pops a modal error dialog
-          # and hangs, which the step timeout turns into a failure.
-          $exe = "dist/upscale-relay-server-gui/upscale-relay-server-gui.exe"
-          $p = Start-Process -FilePath $exe -ArgumentList "--check" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "GUI --check failed with exit $($p.ExitCode)" }
-          $p = Start-Process -FilePath $exe `
-            -ArgumentList "--upscale-infer-worker", "--check" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "GUI worker dispatch check failed with exit $($p.ExitCode)" }
-          $p = Start-Process -FilePath $exe `
-            -ArgumentList "--upscale-infer-worker", "--onnx-check" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "GUI packaged ONNX check failed with exit $($p.ExitCode)" }
-          $p = Start-Process -FilePath $exe `
-            -ArgumentList "--check-nvidia-runtime-installer" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "GUI runtime installer check failed with exit $($p.ExitCode)" }
-          $target = Join-Path $env:RUNNER_TEMP "gui-pip-smoke"
-          $p = Start-Process -FilePath $exe `
-            -ArgumentList "--smoke-nvidia-runtime-installer", $target -Wait -PassThru
-          if ($p.ExitCode -ne 0 -or -not (Test-Path "$target/humanfriendly")) {
-            throw "GUI frozen pip smoke failed with exit $($p.ExitCode)"
-          }
-          "GUI import check OK"
-      - name: Package binaries
-        shell: pwsh
-        run: |
-          Compress-Archive -Path dist/upscale-relay-server/* `
-            -DestinationPath "dist/upscale-relay-server-$env:TAG-windows-x64.zip"
-          Compress-Archive -Path dist/upscale-relay-server-gui/* `
-            -DestinationPath "dist/upscale-relay-server-gui-$env:TAG-windows-x64.zip"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: upscale-relay-server-release
-          path: dist/*.zip
-          if-no-files-found: error
+  build:
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.preflight.outputs.commit }}
+      tag: ${{ needs.preflight.outputs.tag }}
+      pkgver: ${{ needs.preflight.outputs.pkgver }}
+      pkgrel: ${{ needs.preflight.outputs.pkgrel }}
+      arch-only: ${{ needs.preflight.outputs.arch-only == 'true' }}
+      release-mode: true
 
   publish:
-    needs: [windows-server, arch-packages]
-    runs-on: ubuntu-latest
-    env:
-      TAG: ${{ github.event.inputs.tag || github.ref_name }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: refs/tags/${{ github.event.inputs.tag || github.ref_name }}
-      - uses: actions/download-artifact@v8
-        with:
-          name: upscale-relay-server-release
-          path: dist
-      - uses: actions/download-artifact@v8
-        with:
-          name: upscale-relay-pacman
-          path: dist
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          notes_file="release-notes/$TAG.md"
-          test -f "$notes_file" || { echo "Missing release notes: $notes_file" >&2; exit 1; }
-          gh release create "$TAG" \
-            --verify-tag \
-            --title "Upscale Relay $TAG" \
-            --generate-notes \
-            --notes-file "$notes_file" \
-            dist/*.zip dist/*.pkg.tar.zst dist/SHA256SUMS
+    needs: [preflight, build]
+    permissions:
+      contents: write
+    uses: brpjerry/workflows/.github/workflows/release-publish.yml@be3d609ba3bac242ce7d7badbd2eed3fb5e75e22
+    with:
+      tag: ${{ needs.preflight.outputs.tag }}
+      commit: ${{ needs.preflight.outputs.commit }}
+      title: Upscale Relay ${{ needs.preflight.outputs.tag }}
+      artifact-pattern: release-*
+      notes-file: ${{ needs.preflight.outputs.notes-file }}
+      prerelease: ${{ needs.preflight.outputs.prerelease == 'true' }}
+      mark-latest: ${{ needs.preflight.outputs.arch-only != 'true' }}

@@ -13,11 +13,14 @@ package rather than a copy in each.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tarfile
 import tomllib
@@ -26,6 +29,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[2]
 ARCH = ROOT / "packaging" / "arch"
 SOURCE_DIR = "upscale-relay"
+COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
 
 # part: (package name, description, modules, commands, data files)
 PARTS = {
@@ -91,43 +95,138 @@ def _metadata(metadata: dict, part: str) -> str:
     return "\n".join(lines)
 
 
-def _add_bytes(archive: tarfile.TarFile, name: str, data: bytes) -> None:
+def _source_date_epoch() -> int:
+    raw = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
+    if raw:
+        if not raw.isdigit():
+            raise ValueError(f"Invalid SOURCE_DATE_EPOCH: {raw!r}")
+        return int(raw)
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(ROOT), "log", "-1", "--format=%ct", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        return 0
+    if proc.returncode == 0 and proc.stdout.strip().isdigit():
+        return int(proc.stdout.strip())
+    return 0
+
+
+def _source_revision() -> str:
+    env_rev = os.environ.get("SOURCE_REVISION", "").strip()
+    if env_rev:
+        if not COMMIT_SHA_RE.match(env_rev):
+            raise ValueError(f"Invalid SOURCE_REVISION: {env_rev!r}")
+        return env_rev
+    rev_file = ROOT / ".source-revision"
+    if rev_file.is_file():
+        file_rev = rev_file.read_text(encoding="utf-8").strip()
+        if not COMMIT_SHA_RE.match(file_rev):
+            raise ValueError(f"Invalid .source-revision value: {file_rev!r}")
+        return file_rev
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise ValueError("Could not determine source revision: git is not available") from exc
+    if proc.returncode != 0:
+        raise ValueError(f"Could not determine source revision via git: {proc.stderr.strip()}")
+    commit = proc.stdout.strip()
+    if not COMMIT_SHA_RE.match(commit):
+        raise ValueError(f"Unexpected git HEAD commit SHA: {commit!r}")
+    return commit
+
+
+def _source_bytes(path: Path) -> bytes:
+    target = path.resolve(strict=True)
+    if not target.is_relative_to(ROOT.resolve()):
+        raise ValueError(f"Package source leaves the checkout: {path}")
+    return target.read_bytes()
+
+
+def _add_bytes(archive: tarfile.TarFile, name: str, data: bytes, *, mtime: int) -> None:
     info = tarfile.TarInfo(name)
     info.size = len(data)
+    info.mtime = mtime
+    info.mode = 0o644
+    info.uid = 0
+    info.gid = 0
+    info.uname = "root"
+    info.gname = "root"
+    info.type = tarfile.REGTYPE
     archive.addfile(info, io.BytesIO(data))
 
 
 def prepare(destination: Path, tag: str | None = None) -> None:
-    metadata = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    metadata = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     version = metadata["project"]["version"]
-    if not re.fullmatch(r"[0-9][A-Za-z0-9.]*", version):
+    pkgver = re.sub(r"-(alpha|beta|rc)\.?([0-9]*)$", r"\1\2", version)
+    if not re.fullmatch(r"[0-9][A-Za-z0-9.]*", pkgver):
         raise ValueError(f"Unsupported pacman release version: {version!r}")
     if tag is not None and tag != f"v{version}":
         raise ValueError(f"Release tag {tag!r} does not match project version {version!r}")
+    source_revision = _source_revision()
+    mtime = _source_date_epoch()
+
     destination.mkdir(parents=True, exist_ok=True)
     archive_path = destination / f"{SOURCE_DIR}.tar.gz"
-    with tarfile.open(archive_path, "w:gz") as archive:
-        for part, (_, _, modules, _, data_files) in PARTS.items():
-            base = f"{SOURCE_DIR}/{part}"
-            _add_bytes(archive, f"{base}/pyproject.toml", _metadata(metadata, part).encode())
-            for module in modules:
-                for path in sorted((ROOT / module).rglob("*.py")):
-                    archive.add(path, arcname=f"{base}/{path.relative_to(ROOT)}")
-            for name in data_files:
-                archive.add(ARCH / name, arcname=f"{base}/{name}")
-    recipe = (ARCH / "PKGBUILD.in").read_text()
+    with archive_path.open("wb") as raw_fp:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_fp, mtime=0) as gz_fp:
+            with tarfile.open(
+                fileobj=gz_fp, mode="w", format=tarfile.GNU_FORMAT
+            ) as archive:
+                _add_bytes(
+                    archive,
+                    f"{SOURCE_DIR}/.source-revision",
+                    f"{source_revision}\n".encode("utf-8"),
+                    mtime=mtime,
+                )
+                for part, (_, _, modules, _, data_files) in PARTS.items():
+                    base = f"{SOURCE_DIR}/{part}"
+                    _add_bytes(
+                        archive,
+                        f"{base}/pyproject.toml",
+                        _metadata(metadata, part).encode("utf-8"),
+                        mtime=mtime,
+                    )
+                    for module in modules:
+                        for path in sorted((ROOT / module).rglob("*.py")):
+                            rel = path.relative_to(ROOT).as_posix()
+                            _add_bytes(
+                                archive,
+                                f"{base}/{rel}",
+                                _source_bytes(path),
+                                mtime=mtime,
+                            )
+                    for name in data_files:
+                        _add_bytes(
+                            archive,
+                            f"{base}/{name}",
+                            _source_bytes(ARCH / name),
+                            mtime=mtime,
+                        )
+    recipe = (ARCH / "PKGBUILD.in").read_text(encoding="utf-8")
     replacements = {
-        "VERSION": version,
+        "VERSION": pkgver,
+        "PKGREL": "1",
         "PYTHON_MIN": f"{sys.version_info.major}.{sys.version_info.minor}",
         "PYTHON_MAX": f"{sys.version_info.major}.{sys.version_info.minor + 1}",
         "SHA256": hashlib.sha256(archive_path.read_bytes()).hexdigest(),
     }
     for key, value in replacements.items():
         recipe = recipe.replace(f"@{key}@", value)
-    (destination / "PKGBUILD").write_text(recipe)
+    (destination / "PKGBUILD").write_text(recipe, encoding="utf-8")
     # makepkg reads install scriptlets beside the PKGBUILD, not from source.
     (destination / "upscale-relay-server.install").write_text(
-        (ARCH / "upscale-relay-server.install").read_text()
+        (ARCH / "upscale-relay-server.install").read_text(encoding="utf-8"),
+        encoding="utf-8",
     )
 
 
