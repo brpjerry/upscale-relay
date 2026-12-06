@@ -8,9 +8,4 @@ export XDG_RUNTIME_DIR="$runtime_dir"
 
 relay-server --help >/dev/null
 upscale-cli --help >/dev/null
-
-if command -v relay-client >/dev/null 2>&1; then
-  python -I /repo/smoke_server.py --with-client
-else
-  python -I /repo/smoke_server.py
-fi
+python -I /repo/smoke_server.py "$@"

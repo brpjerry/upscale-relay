@@ -105,12 +105,15 @@ def _source_date_epoch() -> int:
         if not raw.isdigit():
             raise ValueError(f"Invalid SOURCE_DATE_EPOCH: {raw!r}")
         return int(raw)
-    proc = subprocess.run(
-        ["git", "-C", str(ROOT), "log", "-1", "--format=%ct", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(ROOT), "log", "-1", "--format=%ct", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        return 0
     if proc.returncode == 0 and proc.stdout.strip().isdigit():
         return int(proc.stdout.strip())
     return 0
@@ -128,12 +131,15 @@ def _source_revision() -> str:
         if not COMMIT_SHA_RE.match(file_rev):
             raise ValueError(f"Invalid .source-revision value: {file_rev!r}")
         return file_rev
-    proc = subprocess.run(
-        ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise ValueError("Could not determine source revision: git is not available") from exc
     if proc.returncode != 0:
         raise ValueError(f"Could not determine source revision via git: {proc.stderr.strip()}")
     commit = proc.stdout.strip()
@@ -186,6 +192,13 @@ def _resolve_tag_and_pkgrel(
     return tag_pkgrel or "1"
 
 
+def _source_bytes(path: Path) -> bytes:
+    target = path.resolve(strict=True)
+    if not target.is_relative_to(ROOT.resolve()):
+        raise ValueError(f"Package source leaves the checkout: {path}")
+    return target.read_bytes()
+
+
 def _add_bytes(archive: tarfile.TarFile, name: str, data: bytes, *, mtime: int) -> None:
     info = tarfile.TarInfo(name)
     info.size = len(data)
@@ -204,9 +217,15 @@ def prepare(
 ) -> None:
     metadata = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     version = metadata["project"]["version"]
-    if not re.fullmatch(r"[0-9][A-Za-z0-9.]*", version):
-        raise ValueError(f"Unsupported pacman release version: {version!r}")
     effective_pkgrel = _resolve_tag_and_pkgrel(version, tag, pkgrel)
+    prerelease = PRERELEASE_TAG_RE.fullmatch(tag or "") or PRERELEASE_TAG_RE.fullmatch(
+        f"v{version}"
+    )
+    pkgver = version
+    if prerelease:
+        pkgver = prerelease["ver"] + prerelease["pre"].replace(".", "")
+    if not re.fullmatch(r"[0-9][A-Za-z0-9.]*", pkgver):
+        raise ValueError(f"Unsupported pacman release version: {pkgver!r}")
     source_revision = _source_revision()
     mtime = _source_date_epoch()
 
@@ -237,19 +256,19 @@ def prepare(
                             _add_bytes(
                                 archive,
                                 f"{base}/{rel}",
-                                path.read_bytes(),
+                                _source_bytes(path),
                                 mtime=mtime,
                             )
                     for name in data_files:
                         _add_bytes(
                             archive,
                             f"{base}/{name}",
-                            (ARCH / name).read_bytes(),
+                            _source_bytes(ARCH / name),
                             mtime=mtime,
                         )
     recipe = (ARCH / "PKGBUILD.in").read_text(encoding="utf-8")
     replacements = {
-        "VERSION": version,
+        "VERSION": pkgver,
         "PKGREL": effective_pkgrel,
         "PYTHON_MIN": f"{sys.version_info.major}.{sys.version_info.minor}",
         "PYTHON_MAX": f"{sys.version_info.major}.{sys.version_info.minor + 1}",
@@ -268,10 +287,13 @@ def prepare(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--tag", help="require an exact match with the release version")
+    parser.add_argument(
+        "--tag",
+        help="validate a release, prerelease, or Arch rebuild tag against the project version",
+    )
     parser.add_argument(
         "--pkgrel",
-        help="Arch package release number (defaults to PKGBUILD_PKGREL or 1)",
+        help="Arch package release number (defaults to PKGBUILD_PKGREL, the tag's pkgrel, or 1)",
     )
     args = parser.parse_args()
     prepare(args.destination, args.tag, args.pkgrel)

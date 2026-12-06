@@ -36,7 +36,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ inputs.ref || github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -136,15 +136,21 @@ jobs:
             libcublas.so=13-64
             cudnn=9
             nvidia-utils=999
-          check-script: packaging/arch/check-server.sh
+          check-script: packaging/arch/check-integration.sh
           check-files-dir: packaging/arch
           run-namcap: 'false'
           check-source-revision: 'true'
           check-license: 'false'
+      - name: Write Arch CI checksums
+        if: ${{ !inputs.release-mode }}
+        working-directory: dist
+        run: sha256sum -- *.pkg.tar.zst > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ inputs.release-mode && 'release-arch' || 'ci-arch' }}
-          path: dist/*.pkg.tar.zst
+          path: |
+            dist/*.pkg.tar.zst
+            dist/SHA256SUMS
           if-no-files-found: error
 
   windows-package:
@@ -233,13 +239,13 @@ jobs:
         shell: pwsh
         env:
           RELEASE_TAG: ${{ inputs.tag }}
+          BUILD_REF: ${{ inputs.tag || inputs.ref || github.ref_name }}
         run: |
           $commit = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $commit.Length -ne 40) {
             throw "Failed to resolve checked-out commit SHA"
           }
-          $refLabel = if ($env:RELEASE_TAG) { $env:RELEASE_TAG } else { "${{ github.ref_name }}" }
-          $buildInfo = "Commit: $commit`nRef: $refLabel`nBuild: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          $buildInfo = "Commit: $commit`nRef: $env:BUILD_REF`nBuild: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
           $consoleBundle = "dist/upscale-relay-server"
           $buildInfo | Set-Content "$consoleBundle/BUILD.txt"
@@ -288,8 +294,18 @@ jobs:
             $p = Start-Process -FilePath $guiExe -ArgumentList $arguments -WorkingDirectory $unpackedGui -Wait -PassThru
             if ($p.ExitCode -ne 0) { throw "Extracted GUI smoke failed: $arguments ($($p.ExitCode))" }
           }
+      - name: Write Windows CI checksums
+        if: ${{ !inputs.release-mode }}
+        shell: pwsh
+        run: |
+          foreach ($zip in Get-ChildItem dist/zips/*.zip) {
+            (Get-FileHash -Algorithm SHA256 $zip.FullName).Hash.ToLowerInvariant() |
+              Set-Content -LiteralPath "$($zip.FullName).sha256"
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ inputs.release-mode && 'release-windows' || 'ci-windows' }}
-          path: dist/zips/*.zip
+          path: |
+            dist/zips/*.zip
+            dist/zips/*.zip.sha256
           if-no-files-found: error

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag (e.g. v0.26.4 or v0.26.4-2)
+        description: Release tag (e.g. v0.26.4-2). For tags predating reusable CI, dispatch with that tag as the workflow ref.
         required: true
         type: string
 
