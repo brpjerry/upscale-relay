@@ -97,7 +97,7 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Build Arch Linux packages
-        uses: brpjerry/workflows/actions/arch-build@b0e216e847ffbee3e994bab7638e86550e9c9b41
+        uses: brpjerry/workflows/actions/arch-build@6988ee9056ebf0b152e20ad6b1327476c2768080
         with:
           pkgbuild-dir: packaging/arch
           output-dir: dist
@@ -105,8 +105,9 @@ jobs:
           prepare-cmd: 'python packaging/arch/prepare.py /build'
           pkgver: ${{ inputs.pkgver }}
           pkgrel: ${{ inputs.pkgrel }}
+          nocheck: ${{ inputs.skip-ci == true }}
       - name: Verify Arch client packages
-        uses: brpjerry/workflows/actions/arch-check@b0e216e847ffbee3e994bab7638e86550e9c9b41
+        uses: brpjerry/workflows/actions/arch-check@6988ee9056ebf0b152e20ad6b1327476c2768080
         with:
           packages-dir: dist
           packages: 'upscale-relay-common-*.pkg.tar.zst upscale-relay-client-*.pkg.tar.zst'
@@ -115,7 +116,7 @@ jobs:
           check-source-revision: 'true'
           check-license: 'false'
       - name: Verify Arch server packages (standalone)
-        uses: brpjerry/workflows/actions/arch-check@b0e216e847ffbee3e994bab7638e86550e9c9b41
+        uses: brpjerry/workflows/actions/arch-check@6988ee9056ebf0b152e20ad6b1327476c2768080
         with:
           packages-dir: dist
           packages: 'upscale-relay-common-*.pkg.tar.zst upscale-relay-server-*.pkg.tar.zst'
@@ -130,7 +131,7 @@ jobs:
           check-source-revision: 'true'
           check-license: 'false'
       - name: Verify Arch server + client integration
-        uses: brpjerry/workflows/actions/arch-check@b0e216e847ffbee3e994bab7638e86550e9c9b41
+        uses: brpjerry/workflows/actions/arch-check@6988ee9056ebf0b152e20ad6b1327476c2768080
         with:
           packages-dir: dist
           packages: 'upscale-relay-common-*.pkg.tar.zst upscale-relay-client-*.pkg.tar.zst upscale-relay-server-*.pkg.tar.zst'
