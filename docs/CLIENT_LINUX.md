@@ -7,8 +7,8 @@ binaries are built on 3.14, but the client is not tied to that version.
 
 ## Arch Linux release package
 
-Download `upscale-relay-common-<version>-1-any.pkg.tar.zst`,
-`upscale-relay-client-<version>-1-any.pkg.tar.zst` and `SHA256SUMS` from the
+Download `upscale-relay-common-<version>-<pkgrel>-any.pkg.tar.zst`,
+`upscale-relay-client-<version>-<pkgrel>-any.pkg.tar.zst` and `SHA256SUMS` from the
 [GitHub release](https://github.com/brpjerry/upscale-relay/releases).
 In the download directory, verify and install them with yay:
 

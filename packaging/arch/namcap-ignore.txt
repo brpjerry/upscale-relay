@@ -1,0 +1,7 @@
+# Temporary ignore until upstream declares a license and adds a LICENSE file.
+^upscale-relay-(common|client|server) E: unknown is not a valid SPDX license identifier\.
+
+# CI pre-installs python-onnxruntime-cpu for CPU smoke tests; at runtime on a
+# GPU host `relay-server --install-nvidia-runtime` installs onnxruntime-gpu and
+# TensorRT wheels instead (Arch's python-onnxruntime lacks TensorRT).
+^upscale-relay-server E: Dependency python-onnxruntime-cpu detected and not included \(python modules \['onnxruntime'\]

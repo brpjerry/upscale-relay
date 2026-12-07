@@ -30,22 +30,32 @@ _EXPECTED = {
 }
 
 
+@pytest.fixture(autouse=True)
+def packaging_environment(monkeypatch):
+    monkeypatch.setenv("SOURCE_REVISION", "a" * 40)
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
+
+
 # Bugs caught: 0, False positives: 1
 def test_each_package_contains_only_its_code_and_metadata(tmp_path):
-    upstream = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    upstream = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     prepare_arch.prepare(tmp_path, f"v{upstream['version']}")
     source = tmp_path / "upscale-relay.tar.gz"
     with tarfile.open(source) as archive:
         names = archive.getnames()
         assert all("__pycache__" not in name for name in names)
-        assert {name.split("/")[1] for name in names} == set(_EXPECTED)
+        assert "upscale-relay/.source-revision" in names
+        revision = archive.extractfile("upscale-relay/.source-revision").read().decode("utf-8").strip()
+        assert re.fullmatch(r"[0-9a-f]{40}", revision)
+        part_names = [name for name in names if name != "upscale-relay/.source-revision"]
+        assert {name.split("/")[1] for name in part_names} == set(_EXPECTED)
         packaged_modules = []
         for part, (modules, commands, data) in _EXPECTED.items():
-            top = {name.split("/")[2] for name in names if name.split("/")[1] == part}
+            top = {name.split("/")[2] for name in part_names if name.split("/")[1] == part}
             assert top == modules | data | {"pyproject.toml"}, part
             packaged_modules += modules
             project = tomllib.loads(
-                archive.extractfile(f"upscale-relay/{part}/pyproject.toml").read().decode()
+                archive.extractfile(f"upscale-relay/{part}/pyproject.toml").read().decode("utf-8")
             )["project"]
             assert project["name"] == f"upscale-relay-{part}"
             assert project["version"] == upstream["version"]
@@ -68,12 +78,14 @@ def test_each_package_contains_only_its_code_and_metadata(tmp_path):
         # Every importable package of the project is in exactly one pacman package.
         assert sorted(packaged_modules) == sorted(
             prefix.rstrip("*") for prefix in tomllib.loads(
-                (ROOT / "pyproject.toml").read_text()
+                (ROOT / "pyproject.toml").read_text(encoding="utf-8")
             )["tool"]["setuptools"]["packages"]["find"]["include"]
         )
-    recipe = (tmp_path / "PKGBUILD").read_text()
+    recipe = (tmp_path / "PKGBUILD").read_text(encoding="utf-8")
     assert hashlib.sha256(source.read_bytes()).hexdigest() in recipe
-    assert f"pkgver={upstream['version']}\n" in recipe
+    release, _, prerelease = upstream["version"].partition("-")
+    assert f"pkgver={release}{prerelease.replace('.', '')}\n" in recipe
+    assert "pkgrel=1\n" in recipe
     assert not re.search(r"@[A-Z_]+@", recipe)  # every placeholder filled
     assert (tmp_path / "upscale-relay-server.install").is_file()
 
@@ -82,7 +94,7 @@ def test_each_package_contains_only_its_code_and_metadata(tmp_path):
 def test_server_package_depends_on_system_cuda():
     # The Linux runtime installs only ONNX Runtime and TensorRT; CUDA 13 and
     # cuDNN 9 are the sonames its providers link against.
-    recipe = (ROOT / "packaging/arch/PKGBUILD.in").read_text()
+    recipe = (ROOT / "packaging/arch/PKGBUILD.in").read_text(encoding="utf-8")
     server = recipe.split("package_upscale-relay-server()", 1)[1]
     for dependency in ("'cudnn>=9'", "'cudnn<10'", "'libcudart.so=13-64'", "'libcublas.so=13-64'",
                        "'python-pip'", "'nvidia-utils'", "'ffmpeg'"):
