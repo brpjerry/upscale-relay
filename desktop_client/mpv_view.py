@@ -28,7 +28,7 @@ from PySide6.QtGui import QGuiApplication, QImage, QOpenGLContext, qRgb
 from PySide6.QtOpenGL import QOpenGLFramebufferObject
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
-from relay_client_core.buffering import cache_target_ms
+from relay_client_core.buffering import cache_target_ms, cached_forward_seek_possible
 from relay_client_core.client import DisplayTarget
 
 from . import hdr_output
@@ -484,13 +484,15 @@ class MpvPlayerView(QOpenGLWidget):
     auto_hdr_refused = Signal(str)
     _frame_ready = Signal()  # mpv render thread -> queued repaint on GUI thread
     _playback_restarted = Signal(int)  # libmpv event thread -> GUI thread
+    _seek_started = Signal(int)  # libmpv event thread -> GUI thread: MPV_EVENT_SEEK
     _video_restarted = Signal(object)  # libmpv event thread -> GUI thread: every restart, its entry id
     _external_media_ready = Signal(int)  # attach worker -> GUI thread
     _idle_state_changed = Signal()  # native property observer -> GUI thread
     _pause_observed = Signal()  # native property observer -> GUI thread
 
-    # Bare keys the app reserves: arrows are NOT forwarded (mpv can't seek
-    # the live stream — they emit seek_requested for a relay-protocol seek),
+    # Bare keys the app reserves: arrows are NOT forwarded (they emit
+    # seek_requested so the window can seek in cache when possible or start a
+    # relay-protocol seek),
     # PgUp/PgDn are relay chapter steps for the same reason (mpv's builtin
     # chapter seek would act on the chapter-less live stream), F is the Qt
     # window's fullscreen (mpv has no window on the render-API path), Esc
@@ -508,6 +510,9 @@ class MpvPlayerView(QOpenGLWidget):
     # mpv owns cache sizing/pause. Waiting for 1.5 seconds of packets in Python
     # added that interval to every start and could race loadfile's pause state.
     STARTUP_PACKETS = 1
+    # How long seek_cached_forward waits for mpv's MPV_EVENT_SEEK confirmation
+    # (~1-5 ms when accepted) before falling back to a relay-protocol seek.
+    _CACHED_SEEK_CONFIRM_S = 0.25
 
     def __init__(self, parent=None, options: DesktopOptions | None = None):
         super().__init__(parent)
@@ -689,6 +694,9 @@ class MpvPlayerView(QOpenGLWidget):
         self._local_playback = False
         self._local_load_ready: asyncio.Future | None = None
         self._pending_local_seek: float | None = None
+        self._cached_seek_waiter: asyncio.Future[bool] | None = None
+        self._cached_seek_floor: float | None = None
+        self._cached_seek_t = 0.0
         self._last_audio_output: tuple[int, bool] | None = None
         self._fps = 30.0
         self._fed = 0
@@ -743,8 +751,13 @@ class MpvPlayerView(QOpenGLWidget):
             self.mpv.observe_property(name, self._on_observed)
 
         self._playback_restarted.connect(self._on_playback_restarted)
+        self._seek_started.connect(self._on_seek_started)
         self._video_restarted.connect(self._on_video_restarted)
         self._external_media_ready.connect(self._on_external_media_ready)
+
+        @self.mpv.event_callback("seek")
+        def on_seek(_event):
+            self._seek_started.emit(self._load_generation)
 
         @self.mpv.event_callback("playback-restart")
         def on_restart(_event):
@@ -1593,6 +1606,7 @@ class MpvPlayerView(QOpenGLWidget):
         self._relay_eos_epoch = None
         self._buffer = _LoopbackStream()
         self._load_generation += 1
+        self._cancel_cached_seek()
         self._fed = 0
         # A seek is a new Matroska file. Enumerate its tracks and remap cached
         # descriptors before releasing the epoch; numeric IDs can change.
@@ -1632,6 +1646,7 @@ class MpvPlayerView(QOpenGLWidget):
         """Stop and discard an epoch without waiting for its replacement."""
         self._accept_playback_restart = False
         self._load_generation += 1  # invalidates a late external-media worker
+        self._cancel_cached_seek()
         self._reloading = True
         old = self._buffer
         self._buffer = None
@@ -1652,9 +1667,30 @@ class MpvPlayerView(QOpenGLWidget):
         if self.client is not None:
             self.client.buffered_ms = 0
 
+    def _cancel_cached_seek(self) -> None:
+        waiter = self._cached_seek_waiter
+        self._cached_seek_waiter = None
+        self._cached_seek_floor = None
+        if waiter is not None and not waiter.done():
+            waiter.set_result(False)
+
+    def _on_seek_started(self, generation: int) -> None:
+        waiter = self._cached_seek_waiter
+        if waiter is None or waiter.done():
+            return
+        if generation == self._load_generation:
+            waiter.set_result(True)
+
     def _on_playback_restarted(self, generation: int) -> None:
-        if (generation != self._load_generation
-                or not self._accept_playback_restart or self._restart_seen):
+        if generation != self._load_generation or not self._accept_playback_restart:
+            return
+        if self._restart_seen:
+            # A cached forward seek within the active epoch finished decoding.
+            if self._cached_seek_floor is not None and self._cached_seek_waiter is None:
+                self._cached_seek_floor = None
+                pos = self._observation("time-pos")
+                if pos is not None and not bool(self._observation("seeking", False)):
+                    self.position_changed.emit(float(pos))
             return
         self._restart_seen = True
         if self._source_path is None:
@@ -1739,6 +1775,7 @@ class MpvPlayerView(QOpenGLWidget):
         self._task = self._stats_task = None
         self._accept_playback_restart = False
         self._load_generation += 1
+        self._cancel_cached_seek()
         self._freeze_picture()  # before the input ends: mpv could retire the decoder
         if self._buffer is not None:
             self._buffer.close()
@@ -1785,6 +1822,59 @@ class MpvPlayerView(QOpenGLWidget):
         """Discard the old epoch before the relay starts building the new one."""
         self._pending_start = target_s
         self._retire_stream()
+
+    def _can_cached_forward_seek(self, target_s: float) -> bool:
+        if (self._local_playback or not self._epoch_released or self._reloading
+                or self._buffer is None or self._transport_failed):
+            return False
+        current = self._observation("time-pos")
+        floor = self._cached_seek_floor
+        if floor is not None:
+            if isinstance(current, (int, float)) and not isinstance(current, bool):
+                current = max(float(current), floor)
+            else:
+                current = floor
+        return cached_forward_seek_possible(
+            target_s, current, self._observation("demuxer-cache-state"),
+        )
+
+    async def seek_cached_forward(self, target_s: float) -> bool:
+        """Seek forward inside mpv's demuxer cache without replacing the relay
+        epoch. Returns True once mpv confirms the seek (``MPV_EVENT_SEEK``), or
+        False to fall back to a relay-protocol seek."""
+        if not self._can_cached_forward_seek(target_s):
+            return False
+        generation = self._load_generation
+        while self._cached_seek_waiter is not None and not self._cached_seek_waiter.done():
+            try:
+                await asyncio.shield(self._cached_seek_waiter)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+        if generation != self._load_generation or not self._can_cached_forward_seek(target_s):
+            return False
+        loop = asyncio.get_running_loop()
+        waiter: asyncio.Future[bool] = loop.create_future()
+        self._cached_seek_waiter = waiter
+        try:
+            self.mpv.command("seek", float(target_s), "absolute+exact")
+            async with asyncio.timeout(self._CACHED_SEEK_CONFIRM_S):
+                accepted = await asyncio.shield(waiter)
+        except TimeoutError:
+            accepted = False
+        except Exception:
+            accepted = False
+        finally:
+            if self._cached_seek_waiter is waiter:
+                self._cached_seek_waiter = None
+            if not waiter.done():
+                waiter.set_result(False)
+        if accepted and generation == self._load_generation and not self._reloading:
+            self._cached_seek_floor = float(target_s)
+            self._cached_seek_t = time.monotonic()
+            return True
+        return False
 
     def keyPressEvent(self, event) -> None:
         key = event.key()
@@ -2123,7 +2213,13 @@ class MpvPlayerView(QOpenGLWidget):
                     target = cache_target_ms(self._cache_bytes, held_ms, state.get("fw-bytes"))
                     if target is not None:
                         self.client.buffer_target_ms = target
-            stable = self._epoch_released and not self._reloading and not bool(_prop("seeking", False))
+            seeking = bool(_prop("seeking", False))
+            stable = self._epoch_released and not self._reloading and not seeking
+            if (not seeking and self._cached_seek_waiter is None
+                    and self._cached_seek_floor is not None
+                    and ((pos is not None and float(pos) >= self._cached_seek_floor - 1.0)
+                         or time.monotonic() - self._cached_seek_t >= 2.0)):
+                self._cached_seek_floor = None
             if stable:
                 self._cached_audio_delay = float(_prop("audio-delay", 0) or 0)
                 self._cached_sub_delay = float(_prop("sub-delay", 0) or 0)
@@ -2151,7 +2247,11 @@ class MpvPlayerView(QOpenGLWidget):
             if pos is not None:
                 hwdec = _prop("hwdec-current") or "sw"
                 loopback_mib = buffer_stats["queued_bytes"] / (1024 * 1024)
-                self.position_changed.emit(float(pos))
+                pos_f = float(pos)
+                if not (seeking or self._cached_seek_waiter is not None
+                        or (self._cached_seek_floor is not None
+                            and pos_f < self._cached_seek_floor - 1.0)):
+                    self.position_changed.emit(pos_f)
                 self.stats_changed.emit(
                     f"pos {pos:6.1f}s | total {buffered_ms:5d} ms "
                     f"(mpv {mpv_buffered_ms}, pre {pre_mpv_ms}) | "
