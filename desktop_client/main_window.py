@@ -1028,6 +1028,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self._slider_down = False
         self._pending_seek_s: float | None = None
         self._pending_seek_t = 0.0
+        self._seek_generation = 0
         self._session_source: str | None = None
         self._session_path: str | None = None
         self._session_time_base = None
@@ -2659,8 +2660,11 @@ class MainWindow(DesktopFeatures, QMainWindow):
             return
         await self._seek_to_seconds(target_s, announce=False)
 
-    async def _seek_to_seconds(self, target_s: float, announce: bool = True) -> None:
-        """Shared relay-protocol seek: slider, arrow keys, chapters, resume."""
+    async def _seek_to_seconds(
+        self, target_s: float, announce: bool = True, *, allow_cache: bool = True,
+    ) -> None:
+        """Shared seek path (slider, arrow keys, chapters, resume): seeks
+        inside mpv's cache when possible, otherwise starts a relay seek."""
         if self._transitioning:
             return
         self.client_log.record("seek", target=target_s)
@@ -2679,22 +2683,42 @@ class MainWindow(DesktopFeatures, QMainWindow):
         tb = self._session_time_base
         if tb is None:
             return
+        session = self.client.session
+        session_target = getattr(session, "display_target", None)
+        requested_target = self._display_target() if session_target is not None else None
+        display_changed = (
+            session_target is not None
+            and requested_target is not None
+            and requested_target.transfer != session_target.transfer
+        )
+        self._seek_generation += 1
+        seek_gen = self._seek_generation
+        self._arm_pending_seek(target_s)
+        if allow_cache and not display_changed and hasattr(self.player, "seek_cached_forward"):
+            if await self.player.seek_cached_forward(target_s):
+                if seek_gen == self._seek_generation:
+                    self.client_log.record("seek_cached", target=target_s)
+                return
+            if (seek_gen != self._seek_generation or self._transitioning
+                    or self._session_source == "local"
+                    or self.client is None or self.client.session is not session):
+                return
         if announce:
             self.statusBar().showMessage(f"seeking to {target_s:.1f}s", 3000)
-        self._arm_pending_seek(target_s)
         if hasattr(self.player, "prepare_seek"):
             self.player.prepare_seek(target_s)
         try:
-            session = self.client.session
-            if getattr(session, "display_target", None) is not None:
+            if session_target is not None:
                 # Each epoch is mapped for the display it is shown on now: the
                 # HDR reload after a display change is one of these seeks.
-                await self.client.seek(int(target_s / float(tb)), display_target=self._display_target())
+                await self.client.seek(int(target_s / float(tb)), display_target=requested_target)
                 self._show_mapping(session)
             else:
                 await self.client.seek(int(target_s / float(tb)))
         except Exception as err:
-            self._pending_seek_s = None
+            if seek_gen == self._seek_generation:
+                self._pending_seek_s = None
+                self._update_loading()
             self._error("Seek failed", str(err))
 
     def _show_mapping(self, session) -> None:
@@ -2926,7 +2950,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
             path, hdr, paused = self._session_path, self.player.source_hdr, self._paused
             await self._run_transition(lambda: self.player.play_local(path, position, paused=paused, hdr=hdr))
             return
-        await self._seek_to_seconds(position, announce=False)
+        await self._seek_to_seconds(position, announce=False, allow_cache=False)
 
     @asyncSlot()
     async def on_play_pause(self) -> None:
@@ -3050,6 +3074,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self._session_source = "local"
         self._session_time_base = None
         self._pending_seek_s = None
+        self._seek_generation += 1
         self.fallback_btn.setEnabled(False)
         self.player.client = None
         try:
@@ -3234,6 +3259,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
             self.client_log.record("session_stop", position=self._position_s)
         self.player.stop()
         self._pending_seek_s = None
+        self._seek_generation += 1
         self._set_chapters([])
         self.play_btn.setEnabled(self._restart_snapshot is not None and not self._closing)
         self.stop_btn.setEnabled(self._transitioning and not self._closing)
