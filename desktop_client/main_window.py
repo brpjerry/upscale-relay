@@ -2663,7 +2663,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
     async def _seek_to_seconds(
         self, target_s: float, announce: bool = True, *, allow_cache: bool = True,
     ) -> None:
-        """Shared relay-protocol seek: slider, arrow keys, chapters, resume."""
+        """Shared seek path (slider, arrow keys, chapters, resume): seeks
+        inside mpv's cache when possible, otherwise starts a relay seek."""
         if self._transitioning:
             return
         self.client_log.record("seek", target=target_s)
@@ -2688,7 +2689,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         display_changed = (
             session_target is not None
             and requested_target is not None
-            and requested_target != session_target
+            and requested_target.transfer != session_target.transfer
         )
         self._seek_generation += 1
         seek_gen = self._seek_generation

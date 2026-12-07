@@ -29,9 +29,13 @@ from ports import free_port_pair
 try:
     from test_desktop_features_gui import LifecycleClient, setup_lifecycle
     from test_server_library_gui import window  # noqa: F401
-except BaseException:
+except (pytest.skip.Exception, ImportError):
     LifecycleClient = None
     setup_lifecycle = None
+
+    @pytest.fixture()
+    def window():
+        pytest.skip("PySide6/GUI dependencies not installed")
 
 
 # Bugs caught: 0, False positives: 0
@@ -147,19 +151,27 @@ def test_window_uses_cached_forward_seek_and_falls_back_when_needed(window, monk
         assert any(e[0] == "client_seek" and e[1] == 5000 for e in events)
         events.clear()
 
-        # 3) Display-target change bypasses the cache so the server remaps.
+        # 3) Same transfer with a different peak/SDR white still uses the cache
+        # (the server only remaps when transfer changes, PROTOCOL §3.6).
+        current_target = DisplayTarget("sdr", None, 120)
+        cached_results.append(True)
+        await window._seek_to_seconds(25.0)
+        assert cached_calls == [20.0, 5.0, 25.0]
+        assert events == []
+
+        # 4) Display-transfer change bypasses the cache so the server remaps.
         current_target = DisplayTarget("pq", 1107, 203)
         await window._seek_to_seconds(30.0)
-        assert cached_calls == [20.0, 5.0]  # cache was not consulted
+        assert cached_calls == [20.0, 5.0, 25.0]  # cache was not consulted
         assert any(
             e[0] == "client_seek" and e[1] == 30000 and e[2] == DisplayTarget("pq", 1107, 203)
             for e in events
         )
         events.clear()
 
-        # 4) Explicit allow_cache=False (used by _reload_for_hdr_surface) bypasses cache.
+        # 5) Explicit allow_cache=False (used by _reload_for_hdr_surface) bypasses cache.
         await window._seek_to_seconds(35.0, announce=False, allow_cache=False)
-        assert cached_calls == [20.0, 5.0]
+        assert cached_calls == [20.0, 5.0, 25.0]
         assert any(e[0] == "client_seek" and e[1] == 35000 for e in events)
         assert not errors
 
@@ -195,6 +207,15 @@ def test_superseded_cached_seek_does_not_fall_back_to_stale_relay_seek(window, m
         await first
         assert events == []
         assert window._pending_seek_s == 25.0
+
+        # A teardown while a cached seek is still pending also suppresses fallback.
+        gate.clear()
+        pending = asyncio.create_task(window._seek_to_seconds(15.0))
+        await asyncio.sleep(0)
+        await window._teardown_impl()
+        gate.set()
+        await pending
+        assert not any(e[0] in ("prepare_seek", "client_seek") for e in events)
         assert not errors
 
     asyncio.run(scenario())

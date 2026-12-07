@@ -1861,8 +1861,6 @@ class MpvPlayerView(QOpenGLWidget):
             self.mpv.command("seek", float(target_s), "absolute+exact")
             async with asyncio.timeout(self._CACHED_SEEK_CONFIRM_S):
                 accepted = await asyncio.shield(waiter)
-        except TimeoutError:
-            accepted = False
         except Exception:
             accepted = False
         finally:
