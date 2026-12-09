@@ -9,8 +9,9 @@ to download the referenced `.onnx` models in each stage's `source` field.
 1. Download the `.onnx` files listed in the preset's `stages` into your models
    directory (for example `~/.local/share/upscale-relay/models`).
 2. Copy the `.multi.json` file into that same directory.
-3. Run offline with `upscale-cli run input.mkv output.mkv --model /path/to/SD_Anime_Defringe_Grain.multi.json --fit 3840x2160`
-   (or select it from the server once server discovery is enabled).
+3. Select `SD_Anime_Defringe_Grain` (the file name without `.multi.json`) from
+   the server, or run offline with
+   `upscale-cli run input.mkv output.mkv --model /path/to/SD_Anime_Defringe_Grain.multi.json --fit 3840x2160`.
 
 ## Resolution guards (`max_height`)
 

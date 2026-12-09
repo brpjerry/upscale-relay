@@ -24,6 +24,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from fractions import Fraction
+from pathlib import Path
 from typing import Callable
 
 import av
@@ -498,45 +499,70 @@ class Pipeline:
             self._q_up: queue.Queue = queue.Queue(maxsize=_QUEUE_DEPTH)
 
             self.upscaler = None
+            self.active_stages: tuple = ()
+            self.active_stage_names: list[str] = []
+            self.model_skipped_by_bounds = False
             scale = 1
             if model_path:
-                # Fixed tiling decision from known input dims: no "auto" probing
-                # (which shells out to nvidia-smi) in the streaming hot path.
-                tile = None if (video.height <= 1440 and video.width <= 2560) else 1024
-                try:
-                    import onnxruntime as _ort
-                except ModuleNotFoundError as error:
-                    raise RuntimeError(
-                        "ONNX Runtime is not installed; model sessions need it. "
-                        + _runtime_setup_hint()
-                    ) from error
+                from upscale_cli.manifest import resolve_stages
 
-                use_trt = _should_use_tensorrt(ep, set(_ort.get_available_providers()))
-                if use_trt:
-                    # The ORT TensorRT EP corrupts the process heap on this stack
-                    # (see upscale_cli/infer_worker.py) — run it out-of-process.
-                    from upscale_cli.infer_worker import SubprocessUpscaler, require_gpu_provider
-
-                    # Whole source frames cross into the worker, which tiles
-                    # them. A worker that crashed is replaced mid-stream; the
-                    # replacement must meet the same GPU requirement.
-                    self.upscaler = SubprocessUpscaler(
-                        model_path, ep="tensorrt", tile_size=tile,
-                        max_input_hw=(video.height, video.width),
-                        accept_provider=functools.partial(require_gpu_provider, ep=ep),
-                        io_bits=16 if self.bit_depth > 8 else 8,
+                active_stages = resolve_stages(model_path, video.width, video.height)
+                self.active_stages = tuple(active_stages)
+                self.active_stage_names = [
+                    f"{s.model_path.stem} ({s.channels})" if s.channels != "rgb" else s.model_path.stem
+                    for s in active_stages
+                ]
+                if not active_stages:
+                    self.model_skipped_by_bounds = True
+                    log.info(
+                        "model %s skipped for %dx%d (exceeds max_height/max_width bounds); running passthrough",
+                        Path(model_path).name, video.width, video.height,
                     )
                 else:
-                    from upscale_cli.infer import OnnxUpscaler
+                    # Fixed tiling decision from known input dims: no "auto" probing
+                    # (which shells out to nvidia-smi) in the streaming hot path.
+                    tile = None if (video.height <= 1440 and video.width <= 2560) else 1024
+                    try:
+                        import onnxruntime as _ort
+                    except ModuleNotFoundError as error:
+                        raise RuntimeError(
+                            "ONNX Runtime is not installed; model sessions need it. "
+                            + _runtime_setup_hint()
+                        ) from error
 
-                    self.upscaler = OnnxUpscaler(
-                        model_path, ep=ep, tile_size=tile,
-                        io_bits=16 if self.bit_depth > 8 else 8,
-                    )
-                if self.upscaler.scale_factor is None:
-                    raise ValueError(f"model {model_path} needs a manifest with scale_factor")
-                _require_gpu_session(self.upscaler, ep)
-                scale = self.upscaler.scale_factor
+                    use_trt = _should_use_tensorrt(ep, set(_ort.get_available_providers()))
+                    io_bits = 16 if self.bit_depth > 8 else 8
+                    if use_trt:
+                        # The ORT TensorRT EP corrupts the process heap on this stack
+                        # (see upscale_cli/infer_worker.py) — run it out-of-process.
+                        from upscale_cli.infer_worker import SubprocessUpscaler, require_gpu_provider
+
+                        # Whole source frames cross into the worker, which tiles
+                        # them. A worker that crashed is replaced mid-stream; the
+                        # replacement must meet the same GPU requirement.
+                        self.upscaler = SubprocessUpscaler(
+                            model_path, ep="tensorrt", tile_size=tile,
+                            max_input_hw=(video.height, video.width),
+                            accept_provider=functools.partial(require_gpu_provider, ep=ep),
+                            io_bits=io_bits,
+                            stages=active_stages,
+                        )
+                    else:
+                        from upscale_cli.infer import ChainedUpscaler, OnnxUpscaler
+
+                        if len(active_stages) == 1:
+                            self.upscaler = OnnxUpscaler(
+                                str(active_stages[0].model_path), ep=ep, tile_size=tile,
+                                io_bits=io_bits, channels=active_stages[0].channels,
+                            )
+                        else:
+                            self.upscaler = ChainedUpscaler(
+                                active_stages, ep=ep, tile_size=tile, io_bits=io_bits,
+                            )
+                    if self.upscaler.scale_factor is None:
+                        raise ValueError(f"model {model_path} needs a manifest with scale_factor")
+                    _require_gpu_session(self.upscaler, ep)
+                    scale = self.upscaler.scale_factor
 
             # "fit" preserves the full image inside the display. "cover" crops the
             # post-ONNX frame centrally before resizing to the display dimensions.
