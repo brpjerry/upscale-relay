@@ -29,7 +29,7 @@ ceiling (with a 16:9-derived `max_width` so 2.39:1 scope crops like
 ## Included presets
 
 * [`SD_Anime_Defringe_Grain.multi.json`](SD_Anime_Defringe_Grain.multi.json) —
-  Removes chroma fringing on SD/576p anime while keeping original background
-  grain/paper texture, then upscales to 4K (`~16.5 ms` GPU / `~18.4 ms`
-  end-to-end through `SubprocessUpscaler`, ~54–61 fps on RTX 5090 TensorRT FP16
-  at 1024x576).
+  Removes chroma fringing on SD/576p anime with `1x-BleedOut-Compact` (chroma-only)
+  while keeping original background grain/paper texture, then upscales to 4K
+  (`~14.3 ms` 8-bit / `~15.7 ms` 10-bit GPU chain, ~63–70 fps on RTX 5090
+  TensorRT FP16 at 1024x576).
