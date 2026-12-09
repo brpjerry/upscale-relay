@@ -286,13 +286,11 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   manifest `max_height` (with 16:9-derived `max_width`; default `2159` for >1x,
   uncapped for 1x). When all stages skip, the server runs passthrough with no
   worker and sets `session_opened.model_skipped_by_bounds = true`.
-- **Benchmarking & repro:** TRT builds engines from live GPU timings — engines
-  built while the GPU is busy stay permanently slow; fix by deleting
-  `<models-dir>/.trt_cache` and rebuilding on an idle GPU. Reproduce any
-  playback bug on `passthrough` first (GPU or Wi-Fi starvation mimics client
-  frame-drop bugs; tells are `/status` `sessions[].pipeline.fps` below source
-  rate and mpv `cache` draining toward zero; note the desktop client has no
-  "server is not keeping up" banner yet — that is Android-only).
+- **Benchmarking & repro:** Reproduce any playback bug on `passthrough` first
+  (GPU or Wi-Fi starvation mimics client frame-drop bugs; tells are `/status`
+  `sessions[].pipeline.fps` below source rate and mpv `cache` draining toward
+  zero; note the desktop client has no "server is not keeping up" banner yet —
+  that is Android-only). TRT engine caches live in `<models-dir>/.trt_cache`.
 
 ## Known Limitations
 

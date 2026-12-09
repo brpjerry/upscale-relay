@@ -76,10 +76,9 @@ journalctl --user -u upscale-relay-server -f
 
 The user unit runs `relay-server --models-dir
 ~/.local/share/upscale-relay/models`. TensorRT engines are cached beside the
-models, in `models/.trt_cache` (build them with an idle GPU: engines built
-under load stay slow); with a read-only models folder the engine is rebuilt
-at every session start instead. `systemctl --user stop` (SIGTERM) shuts the
-server down cleanly: sessions close and the mDNS advertisement is withdrawn. Further options go in
+models, in `models/.trt_cache`; with a read-only models folder the engine is
+rebuilt at every session start instead. `systemctl --user stop` (SIGTERM) shuts
+the server down cleanly: sessions close and the mDNS advertisement is withdrawn. Further options go in
 `~/.config/upscale-relay/server.env`:
 
 ```bash
