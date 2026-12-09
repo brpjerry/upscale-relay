@@ -681,7 +681,7 @@ class Session:
             source_bit_depth=cfg.bit_depth,
             downlink_mapping=self.pipeline.downlink_mapping,
             buffer_target_ms=buffer_target_ms,
-            model_skipped_by_bounds=self.pipeline.model_skipped_by_bounds,
+            model_skipped_by_bounds=bool(getattr(self.pipeline, "model_skipped_by_bounds", False)),
             **source_metadata,
             **(
                 {"resume_token": self.resume_token, "resume_grace_s": self.resume_grace_s}
