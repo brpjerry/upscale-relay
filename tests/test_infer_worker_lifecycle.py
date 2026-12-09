@@ -251,9 +251,9 @@ from multiprocessing import shared_memory
 
 shm_in_name, shm_out_name = sys.argv[1], sys.argv[2]
 out_slots = int(sys.argv[sys.argv.index("--out-slots") + 1])
+slot_bytes = int(sys.argv[sys.argv.index("--slot-bytes") + 1])
 shm_in = shared_memory.SharedMemory(name=shm_in_name)
 shm_out = shared_memory.SharedMemory(name=shm_out_name)
-slot_bytes = len(shm_out.buf) // out_slots
 print("READY 2 CPUExecutionProvider", flush=True)
 try:
     while True:
@@ -275,7 +275,7 @@ finally:
 '''
 
 
-# Bugs caught: 0, False positives: 0
+# Bugs caught: 1, False positives: 0
 def test_subprocess_upscaler_ring_buffer_leases_distinct_slots_and_closes_cleanly(tmp_path, monkeypatch):
     import threading
     import numpy as np

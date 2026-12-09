@@ -220,6 +220,24 @@ def _is_cuda_ep(provider: str | None) -> bool:
     return provider in ("TensorrtExecutionProvider", "CUDAExecutionProvider")
 
 
+def _check_out_buf(oh: int, ow: int, sample: np.dtype, out_buf: memoryview | bytearray) -> int:
+    need = oh * ow * 3 * sample.itemsize
+    if need > len(out_buf):
+        raise ValueError(
+            f"upscaled frame {ow}x{oh} ({need} bytes) exceeds "
+            f"output buffer ({len(out_buf)} bytes)"
+        )
+    return need
+
+
+def _copy_into(out: np.ndarray, out_buf: memoryview | bytearray, sample: np.dtype) -> tuple[int, int]:
+    oh, ow = out.shape[:2]
+    _check_out_buf(oh, ow, sample, out_buf)
+    dst = np.ndarray((oh, ow, 3), dtype=sample, buffer=out_buf)
+    np.copyto(dst, out)
+    return oh, ow
+
+
 def _free_vram_mb() -> int | None:
     """Best-effort free-VRAM query (NVIDIA only); None if unknown."""
     import subprocess
@@ -506,12 +524,7 @@ class OnnxUpscaler:
         if self._can_iobind_gpu(h, w):
             s = self.scale_factor
             oh, ow = h * s, w * s
-            need = oh * ow * 3 * sample.itemsize
-            if need > len(out_buf):
-                raise ValueError(
-                    f"upscaled frame {ow}x{oh} ({need} bytes) exceeds "
-                    f"output buffer ({len(out_buf)} bytes)"
-                )
+            _check_out_buf(oh, ow, sample, out_buf)
             out_shape = (1, oh, ow, 3, 2) if self.io_bits == 16 else (1, oh, ow, 3)
             out_view = np.ndarray(out_shape, dtype=np.uint8, buffer=out_buf)
             inp = self._wrap_input_array(rgb)
@@ -530,16 +543,7 @@ class OnnxUpscaler:
                 binding.clear_binding_outputs()
             return oh, ow
 
-        out = self._infer_with_fallback(rgb)
-        oh, ow = out.shape[:2]
-        if out.nbytes > len(out_buf):
-            raise ValueError(
-                f"upscaled frame {ow}x{oh} ({out.nbytes} bytes) exceeds "
-                f"output buffer ({len(out_buf)} bytes)"
-            )
-        dst = np.ndarray((oh, ow, 3), dtype=sample, buffer=out_buf)
-        np.copyto(dst, out)
-        return oh, ow
+        return _copy_into(self._infer_with_fallback(rgb), out_buf, sample)
 
     # -- FrameStage API ------------------------------------------------------
 
@@ -634,12 +638,7 @@ class ChainedUpscaler:
         h, w = rgb.shape[:2]
         sample = np.dtype("<u2") if self.io_bits == 16 else np.dtype(np.uint8)
         bindings, oh, ow = self._ensure_gpu_chain(h, w)
-        need = oh * ow * 3 * sample.itemsize
-        if need > len(out_buf):
-            raise ValueError(
-                f"upscaled frame {ow}x{oh} ({need} bytes) exceeds "
-                f"output buffer ({len(out_buf)} bytes)"
-            )
+        _check_out_buf(oh, ow, sample, out_buf)
         out_shape = (1, oh, ow, 3, 2) if self.io_bits == 16 else (1, oh, ow, 3)
         out_view = np.ndarray(out_shape, dtype=np.uint8, buffer=out_buf)
         inp = self.upscalers[0]._wrap_input_array(rgb)
@@ -661,16 +660,7 @@ class ChainedUpscaler:
         if self._can_gpu_chain(h, w):
             return self._run_gpu_chain_into(rgb, out_buf)
         sample = np.dtype("<u2") if self.io_bits == 16 else np.dtype(np.uint8)
-        out = self._infer_with_fallback(rgb)
-        oh, ow = out.shape[:2]
-        if out.nbytes > len(out_buf):
-            raise ValueError(
-                f"upscaled frame {ow}x{oh} ({out.nbytes} bytes) exceeds "
-                f"output buffer ({len(out_buf)} bytes)"
-            )
-        dst = np.ndarray((oh, ow, 3), dtype=sample, buffer=out_buf)
-        np.copyto(dst, out)
-        return oh, ow
+        return _copy_into(self._infer_with_fallback(rgb), out_buf, sample)
 
     def _infer_with_fallback(self, rgb: np.ndarray) -> np.ndarray:
         h, w = rgb.shape[:2]

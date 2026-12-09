@@ -288,6 +288,12 @@ def test_pipeline_rgb_to_video_frame_matches_from_ndarray_and_reuses_scratch(rgb
     assert f2 is f1  # reused when to_output will reformat to _enc_pix_fmt
     assert np.array_equal(f2.to_ndarray(format=rgb_format), arr2)
 
+    # Non-contiguous cover-mode crop slice copies in one pass with exact pixels.
+    crop = arr1[2:14, 3:29]
+    assert not crop.flags.c_contiguous
+    f_crop = pipeline._rgb_to_video_frame(crop)
+    assert np.array_equal(f_crop.to_ndarray(format=rgb_format), np.ascontiguousarray(crop))
+
     # When no reformat happens, each call returns a distinct VideoFrame.
     pipeline._enc_pix_fmt = rgb_format
     f3 = pipeline._rgb_to_video_frame(arr1)
@@ -295,3 +301,78 @@ def test_pipeline_rgb_to_video_frame_matches_from_ndarray_and_reuses_scratch(rgb
     assert f3 is not f4
     assert np.array_equal(f3.to_ndarray(format=rgb_format), arr1)
     assert np.array_equal(f4.to_ndarray(format=rgb_format), arr2)
+
+
+# Bugs caught: 0, False positives: 0
+def test_pipeline_releases_leased_frames_on_close_and_records_rgb_stage(monkeypatch, tmp_path):
+    import threading
+    import av
+    import numpy as np
+
+    class _LeasingUpscaler(_Owner):
+        def __init__(self):
+            super().__init__()
+            self.lock = threading.Lock()
+            self.active_leases = 0
+            self.total_leases = 0
+            self.cancelled = False
+            self.leases_at_close = None
+
+        def infer_leased(self, rgb):
+            with self.lock:
+                self.active_leases += 1
+                self.total_leases += 1
+            out = np.repeat(np.repeat(rgb, 2, axis=0), 2, axis=1)
+            released = False
+
+            def release():
+                nonlocal released
+                if not released:
+                    released = True
+                    with self.lock:
+                        self.active_leases -= 1
+
+            return out, release
+
+        def cancel_leases(self):
+            self.cancelled = True
+
+        def close(self):
+            with self.lock:
+                self.leases_at_close = self.active_leases
+            super().close()
+
+    owner = _LeasingUpscaler()
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(
+        get_available_providers=lambda: ["TensorrtExecutionProvider"],
+    ))
+    monkeypatch.setattr(worker_mod, "SubprocessUpscaler", lambda *_a, **_k: owner)
+
+    pipeline = Pipeline(
+        VideoConfig("h264", None, 32, 32, Fraction(1, 1000)), "model.onnx",
+        "lossless-ffv1", (64, 64), lambda _: None, lambda _: None, ep="auto",
+    )
+    try:
+        # Drive _put_decoded directly with a real VideoFrame so decode-thread
+        # RGB conversion and stage_ms["rgb"] are exercised.
+        src = av.VideoFrame(32, 32, "yuv420p")
+        src.pts = 0
+        src.time_base = Fraction(1, 1000)
+        pipeline._put_decoded(src, epoch=0)
+
+        # Also plant a stale-epoch leased frame directly in _q_up and a live
+        # leased frame to verify close() drains and releases every lease before
+        # upscaler.close() runs.
+        _, rel_stale = owner.infer_leased(np.zeros((32, 32, 3), dtype=np.uint8))
+        pipeline._q_up.put(pipeline_mod._Frame(epoch=-1, pts=1, rgb=np.zeros((64, 64, 3), dtype=np.uint8), release_rgb=rel_stale))
+        # Wait briefly for the normal frame to pass through _infer_work.
+        deadline = __import__("time").perf_counter() + 5.0
+        while owner.total_leases < 2 and __import__("time").perf_counter() < deadline:
+            __import__("time").sleep(0.01)
+        assert "rgb" in pipeline.stats.stage_report()
+    finally:
+        pipeline.close()
+
+    assert owner.cancelled is True
+    assert owner.leases_at_close == 0
+    assert owner.active_leases == 0

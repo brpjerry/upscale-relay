@@ -132,9 +132,12 @@ def worker_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--shm-out", required=True)
     parser.add_argument("--io-bits", type=int, choices=(8, 16), default=8)
     parser.add_argument("--out-slots", type=int, default=1)
+    parser.add_argument("--slot-bytes", type=int, default=0)
     args = parser.parse_args(argv)
     if args.out_slots < 1:
         parser.error("--out-slots must be >= 1")
+    if args.slot_bytes < 0:
+        parser.error("--slot-bytes must be >= 0")
     if not args.model and not args.stages_json:
         parser.error("either --model or --stages-json is required")
 
@@ -189,7 +192,17 @@ def worker_main(argv: list[str] | None = None) -> int:
     stdout.flush()
 
     req_hdr = _SLOT_REQ_HDR if args.out_slots > 1 else _HDR
-    slot_bytes = len(shm_out.buf) // args.out_slots
+    if args.slot_bytes:
+        slot_bytes = args.slot_bytes
+    elif args.out_slots == 1:
+        slot_bytes = len(shm_out.buf)
+    else:
+        raise ValueError("--slot-bytes is required when --out-slots > 1")
+    if slot_bytes * args.out_slots > len(shm_out.buf):
+        raise ValueError(
+            f"out_slots={args.out_slots} * slot_bytes={slot_bytes} exceeds "
+            f"shm_out size {len(shm_out.buf)}"
+        )
     try:
         while True:
             hdr = stdin.read(req_hdr.size)
@@ -392,7 +405,7 @@ class SubprocessUpscaler:
         if self.io_bits != 8:
             command += ["--io-bits", str(self.io_bits)]
         if self._out_slots > 1:
-            command += ["--out-slots", str(self._out_slots)]
+            command += ["--out-slots", str(self._out_slots), "--slot-bytes", str(self._slot_bytes)]
         self._proc = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=sys.stderr,
         )

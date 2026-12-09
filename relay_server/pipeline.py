@@ -88,6 +88,7 @@ HIGH_WATERMARK_MS = DEFAULT_BUFFER_TARGET_MS
 _RESUME_BAND_MS = 500
 
 _QUEUE_DEPTH = 4  # frames buffered between stages
+_WORKER_OUT_SLOTS = 3  # ring slots in shm_out: 1 inferring + 1 queued + 1 packing
 # Compressed input waiting for the decode stage. A wire packet may carry up to
 # MAX_PAYLOAD_BYTES, so the packet count alone allowed 256 x 64 MiB per
 # session while decoding was paused or behind. Mirrors the downlink budget.
@@ -554,7 +555,7 @@ class Pipeline:
                             accept_provider=functools.partial(require_gpu_provider, ep=ep),
                             io_bits=io_bits,
                             stages=active_stages,
-                            out_slots=_QUEUE_DEPTH + 2,
+                            out_slots=_WORKER_OUT_SLOTS,
                         )
                     else:
                         from upscale_cli.infer import ChainedUpscaler, OnnxUpscaler
@@ -985,8 +986,8 @@ class Pipeline:
         return trace
 
     @staticmethod
-    def _replace_queue_with_stop(q: queue.Queue) -> None:
-        """Discard stale work and wake a worker blocked in Queue.get()."""
+    def _drain_frames(q: queue.Queue) -> None:
+        """Drop any remaining queued items and release leased buffers."""
         try:
             while True:
                 item = q.get_nowait()
@@ -994,6 +995,11 @@ class Pipeline:
                     item.release()
         except queue.Empty:
             pass
+
+    @classmethod
+    def _replace_queue_with_stop(cls, q: queue.Queue) -> None:
+        """Discard stale work and wake a worker blocked in Queue.get()."""
+        cls._drain_frames(q)
         q.put_nowait(None)
 
     def close(self, timeout: float = PIPELINE_CLOSE_TIMEOUT_S) -> None:
@@ -1049,6 +1055,12 @@ class Pipeline:
                 raise PipelineCloseError(
                     f"finish-stage native cleanup failed: {self._finish_cleanup_error!r}"
                 ) from self._finish_cleanup_error
+
+            # Every producer thread has exited; drain any frame that raced into
+            # _q_dec/_q_up after the initial stop pass so no numpy view on
+            # shm_out survives into upscaler.close() (which would BufferError).
+            for q in (self._q_dec, self._q_up):
+                self._drain_frames(q)
 
             # The inference owner is gone, so its native/subprocess state can
             # now be closed without racing an in-flight inference call.
@@ -1504,10 +1516,14 @@ class Pipeline:
         else:
             frame = av.VideoFrame(ow, oh, self._rgb_format)
         plane = frame.planes[0]
-        row_bytes = ow * 3 * rgb.dtype.itemsize
-        src_u8 = np.ascontiguousarray(rgb).view(np.uint8).reshape(oh, row_bytes)
-        dst_u8 = np.ndarray((oh, plane.line_size), dtype=np.uint8, buffer=plane)
-        np.copyto(dst_u8[:, :row_bytes], src_u8)
+        itemsize = rgb.dtype.itemsize
+        dst = np.ndarray(
+            shape=(oh, ow, 3),
+            dtype=rgb.dtype,
+            buffer=plane,
+            strides=(plane.line_size, 3 * itemsize, itemsize),
+        )
+        np.copyto(dst, rgb)
         return frame
 
     # Stage 3: upscaled frames -> fit -> encode -> downlink packets
