@@ -1,14 +1,14 @@
 {
   "name": "SD Anime - Defringe + Grain",
-  "description": "Chroma-only de-fringing plus grain-preserving SD-to-HD-to-4K anime upscaling. Benchmarked at ~16.5 ms (~61 fps) at 1024x576 on RTX 5090 TensorRT FP16.",
+  "description": "Chroma-only de-fringing plus grain-preserving SD-to-HD-to-4K anime upscaling. Benchmarked at ~14.3 ms (~70 fps, 8-bit) / ~15.7 ms (~63.5 fps, 10-bit) at 1024x576 on RTX 5090 TensorRT FP16.",
   "max_height": 2159,
   "stages": [
     {
-      "model": "1x_StarSample_V2.0_Lite_NS-fp16-opset17.onnx",
+      "model": "1x-BleedOut-Compact.onnx",
       "max_height": 1080,
       "channels": "chroma",
-      "source": "https://github.com/Derpiesaurus/models/releases/tag/v2.0_Lite_NS",
-      "notes": "1x SPAN chroma-only cleanup; removes color bleed while preserving original luma and background texture."
+      "source": "https://openmodeldb.info/models/1x-BleedOut-Compact",
+      "notes": "1x Compact chroma-only cleanup (WTFPL; convert .pth from OpenModelDB to ONNX opset 17 FP32/FP16 named 1x-BleedOut-Compact.onnx); removes color bleed and rainbowing while preserving original luma and background texture."
     },
     {
       "model": "2x_AnimeJaNai_SD_V1beta34_Compact_1x3xHxW_dyn-HW_strong_fp16_op21_dynamo.onnx",
