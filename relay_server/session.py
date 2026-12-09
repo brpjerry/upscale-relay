@@ -1001,6 +1001,8 @@ class Session:
             "hdr_metadata": p.hdr_metadata_report(),
             "display_mapping": p.downlink_mapping,
             "provider": getattr(p.upscaler, "active_provider", None),
+            "active_stages": list(getattr(p, "active_stage_names", ())),
+            "model_skipped_by_bounds": bool(getattr(p, "model_skipped_by_bounds", False)),
             "last_seek": p.stats.last_seek.report() if p.stats.last_seek else None,
         }
 

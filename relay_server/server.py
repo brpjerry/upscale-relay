@@ -43,7 +43,12 @@ from upscale_cli.encode import (
     QUALITY_OPTIONS,
 )
 from upscale_cli.fit import DEFAULT_RESIZE_ALGORITHM, RESIZE_ALGORITHMS
-from upscale_cli.manifest import ModelManifest
+from upscale_cli.manifest import (
+    MissingStageModelsError,
+    ModelManifest,
+    load_model_spec,
+    multi_model_name,
+)
 
 from .display_mapping import DisplayMapper
 from .mdns import MdnsAdvertiser
@@ -70,14 +75,41 @@ if sys.platform == "win32":
 
 
 def discover_models(models_dir: str) -> dict[str, dict]:
-    """Return model metadata, generating a default manifest when absent."""
-    out = {}
-    for path in sorted(Path(models_dir).glob("*.onnx")):
+    """Return model and ``.multi.json`` preset metadata, generating default
+    sidecar manifests for ``.onnx`` files when absent.
+
+    Presets whose referenced ``.onnx`` files are missing or invalid are logged
+    and omitted rather than failing startup.
+    """
+    out: dict[str, dict] = {}
+    root = Path(models_dir)
+    for path in sorted(root.glob("*.onnx")):
         try:
             manifest = ModelManifest.load(path)
         except (OSError, ValueError):
             continue
         out[path.stem] = {"path": str(path), "scale_factor": manifest.scale_factor}
+    for path in sorted(root.glob("*.multi.json")):
+        name = multi_model_name(path)
+        if name in out or name == "passthrough":
+            log.warning(
+                "skipping multi-model preset %s: name %r collides with an existing model",
+                path.name, name,
+            )
+            continue
+        try:
+            spec = load_model_spec(path)
+        except MissingStageModelsError as err:
+            log.warning("%s", err)
+            continue
+        except (OSError, ValueError) as err:
+            log.warning("skipping invalid multi-model preset %s: %s", path.name, err)
+            continue
+        out[name] = {
+            "path": str(path),
+            "scale_factor": spec.nominal_scale_factor,
+            "multi": True,
+        }
     return out
 
 
@@ -327,7 +359,11 @@ class RelayServer:
                         "protocol_version": PROTOCOL_VERSION,
                         "server_name": "upscale-relay",
                         "models": [
-                            {"name": n, "scale_factor": i["scale_factor"]}
+                            {
+                                "name": n,
+                                "scale_factor": i["scale_factor"],
+                                **({"multi": True} if i.get("multi") else {}),
+                            }
                             for n, i in self.models_info.items()
                         ] + [{"name": "passthrough", "scale_factor": 1}],
                         "quality_tiers": list(QUALITY_OPTION_IDS),
