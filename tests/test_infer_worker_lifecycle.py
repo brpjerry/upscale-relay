@@ -243,3 +243,129 @@ def test_close_after_the_worker_already_exited(tmp_path, monkeypatch):
     worker.close()
     assert worker._proc is None
     assert proc.stdin.closed and proc.stdout.closed
+
+
+_RING_SLOT_WORKER = r'''
+import struct, sys
+from multiprocessing import shared_memory
+
+shm_in_name, shm_out_name = sys.argv[1], sys.argv[2]
+out_slots = int(sys.argv[sys.argv.index("--out-slots") + 1])
+slot_bytes = int(sys.argv[sys.argv.index("--slot-bytes") + 1])
+shm_in = shared_memory.SharedMemory(name=shm_in_name)
+shm_out = shared_memory.SharedMemory(name=shm_out_name)
+print("READY 2 CPUExecutionProvider", flush=True)
+try:
+    while True:
+        hdr = sys.stdin.buffer.read(12)
+        if len(hdr) < 12:
+            break
+        h, w, slot = struct.unpack("<III", hdr)
+        if not h:
+            break
+        fill = shm_in.buf[0]
+        nbytes = (h * 2) * (w * 2) * 3
+        off = slot * slot_bytes
+        shm_out.buf[off : off + nbytes] = bytes([fill]) * nbytes
+        sys.stdout.buffer.write(struct.pack("<II", h * 2, w * 2))
+        sys.stdout.buffer.flush()
+finally:
+    shm_in.close()
+    shm_out.close()
+'''
+
+
+# Bugs caught: 1, False positives: 0
+def test_subprocess_upscaler_ring_buffer_leases_distinct_slots_and_closes_cleanly(tmp_path, monkeypatch):
+    import threading
+    import numpy as np
+
+    def command(_model, _ep, _tile, shm_in, shm_out):
+        return [sys.executable, "-c", _RING_SLOT_WORKER, shm_in, shm_out]
+
+    monkeypatch.setattr(infer_worker, "build_worker_command", command)
+    worker = infer_worker.SubprocessUpscaler(
+        str(tmp_path / "model2x.onnx"), ep="cpu", max_input_hw=(4, 4), out_slots=2,
+    )
+    try:
+        a_in = np.full((4, 4, 3), 11, dtype=np.uint8)
+        b_in = np.full((4, 4, 3), 22, dtype=np.uint8)
+        c_in = np.full((4, 4, 3), 33, dtype=np.uint8)
+
+        view_a, rel_a = worker.infer_leased(a_in)
+        view_b, rel_b = worker.infer_leased(b_in)
+        # Both leases coexist in separate ring slots without clobbering each other.
+        assert int(view_a.min()) == 11 and int(view_a.max()) == 11
+        assert int(view_b.min()) == 22 and int(view_b.max()) == 22
+
+        # A third concurrent lease blocks until a slot is released or cancelled.
+        err = []
+        started = threading.Event()
+
+        def waiter():
+            started.set()
+            try:
+                view_c, rel_c = worker.infer_leased(c_in)
+                assert int(view_c.min()) == 33 and int(view_c.max()) == 33
+                del view_c
+                rel_c()
+            except BaseException as exc:
+                err.append(exc)
+
+        t = threading.Thread(target=waiter)
+        t.start()
+        assert started.wait(timeout=2)
+        del view_a
+        rel_a()
+        rel_a()  # idempotent double-release must not duplicate slot tokens
+        t.join(timeout=5)
+        assert not t.is_alive()
+        assert not err
+
+        # Release remaining views so shm_out closes without BufferError.
+        del view_b
+        rel_b()
+    finally:
+        worker.close()
+
+
+# Bugs caught: 0, False positives: 0
+def test_subprocess_upscaler_cancel_leases_unblocks_waiting_caller(tmp_path, monkeypatch):
+    import threading
+    import numpy as np
+
+    def command(_model, _ep, _tile, shm_in, shm_out):
+        return [sys.executable, "-c", _RING_SLOT_WORKER, shm_in, shm_out]
+
+    monkeypatch.setattr(infer_worker, "build_worker_command", command)
+    worker = infer_worker.SubprocessUpscaler(
+        str(tmp_path / "model2x.onnx"), ep="cpu", max_input_hw=(4, 4), out_slots=2,
+    )
+    view_a = view_b = None
+    rel_a = rel_b = None
+    try:
+        inp = np.full((4, 4, 3), 7, dtype=np.uint8)
+        view_a, rel_a = worker.infer_leased(inp)
+        view_b, rel_b = worker.infer_leased(inp)
+
+        caught = []
+        t = threading.Thread(target=lambda: _capture_error(lambda: worker.infer_leased(inp), caught))
+        t.start()
+        worker.cancel_leases()
+        t.join(timeout=5)
+        assert not t.is_alive()
+        assert len(caught) == 1 and isinstance(caught[0], RuntimeError)
+    finally:
+        del view_a, view_b
+        if rel_a:
+            rel_a()
+        if rel_b:
+            rel_b()
+        worker.close()
+
+
+def _capture_error(fn, out: list):
+    try:
+        fn()
+    except BaseException as exc:
+        out.append(exc)
