@@ -20,13 +20,37 @@ from __future__ import annotations
 import functools
 import sys
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Sequence
 
 import av
 import numpy as np
 
 from .color import VideoColor
-from .manifest import ModelManifest
+from .manifest import ModelManifest, ResolvedStage, VALID_CHANNELS, combined_scale_factor
+
+_BT709_LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+
+
+def apply_chroma_only(src_rgb: np.ndarray, model_rgb: np.ndarray) -> np.ndarray:
+    """Keep ``src_rgb``'s BT.709 luma Y and take Cb/Cr from ``model_rgb``.
+
+    Both inputs are HWC RGB arrays of matching shape and integer dtype
+    (``uint8`` or ``uint16``). Since Y enters R, G, and B with coefficient +1
+    in YCbCr->RGB, ``out_rgb = model_rgb + (Y(src_rgb) - Y(model_rgb))``.
+    """
+    if src_rgb.shape != model_rgb.shape:
+        raise ValueError(
+            f"chroma-only stage requires matching input/output shapes, got "
+            f"{src_rgb.shape} vs {model_rgb.shape}"
+        )
+    top = 65535.0 if src_rgb.dtype == np.uint16 else 255.0
+    src_f = src_rgb.astype(np.float32)
+    mod_f = model_rgb.astype(np.float32)
+    dy = np.tensordot(src_f - mod_f, _BT709_LUMA, axes=([-1], [0]))[..., None]
+    merged = mod_f + dy
+    np.rint(merged, out=merged)
+    np.clip(merged, 0.0, top, out=merged)
+    return merged.astype(src_rgb.dtype)
 
 
 def _add_nvidia_dll_dirs() -> None:
@@ -222,21 +246,29 @@ class OnnxUpscaler:
 
     def __init__(self, model_path: str, ep: str = "auto",
                  tile_size: int | str | None = None, overlap: int = 16,
-                 io_bits: int = 8):
+                 io_bits: int = 8, channels: str = "rgb"):
         """``io_bits`` 16 takes and returns rgb48le arrays (uint16 HWC) for
-        deep-colour sessions instead of rgb24."""
+        deep-colour sessions instead of rgb24. ``channels`` ``"chroma"``
+        keeps input BT.709 luma and takes Cb/Cr from the model (1x only)."""
         if overlap < 0 or overlap % 2:
             raise ValueError("tile overlap must be a non-negative even number of pixels")
         if io_bits not in (8, 16):
             raise ValueError("io_bits must be 8 or 16")
+        if channels not in VALID_CHANNELS:
+            raise ValueError(f"channels must be one of {VALID_CHANNELS}, got {channels!r}")
         self.overlap = overlap
         if isinstance(tile_size, int):
             self._check_tile(tile_size)
         self.tile_size = tile_size
         self.io_bits = io_bits
+        self.channels = channels
         self._reformatter = av.video.reformatter.VideoReformatter()
         self.model_path = model_path
         self.manifest = ModelManifest.load(model_path)
+        if channels == "chroma" and self.manifest.scale_factor not in (None, 1):
+            raise ValueError(
+                f"channels='chroma' requires a 1x model (got scale_factor={self.manifest.scale_factor!r})"
+            )
         # Beside the model, so launchers with different working directories
         # (the service, the tray, a shell) share one cache.
         providers = resolve_providers(ep, Path(model_path).parent / ".trt_cache")
@@ -251,7 +283,8 @@ class OnnxUpscaler:
 
             wrap = wrap_rgb48_io if io_bits == 16 else wrap_uint8_io
             wrapped = wrap(
-                onnx.load(model_path), self.manifest.value_range, self.manifest.channel_order
+                onnx.load(model_path), self.manifest.value_range,
+                self.manifest.channel_order, channels=channels,
             )
             # Explicit TRT optimization profile: one engine covers every input
             # size. Without it, a new shape mid-stream triggers ORT's engine
@@ -346,7 +379,10 @@ class OnnxUpscaler:
         out = z.astype(np.uint16 if self.io_bits == 16 else np.uint8)  # CHW
         if self.manifest.channel_order == "bgr":
             out = out[::-1]
-        return np.ascontiguousarray(out.transpose(1, 2, 0))  # -> HWC
+        out_hwc = np.ascontiguousarray(out.transpose(1, 2, 0))  # -> HWC
+        if self.channels == "chroma":
+            return apply_chroma_only(rgb, out_hwc)
+        return out_hwc
 
     def _check_tile(self, tile: int) -> None:
         """Tiles step forward by ``tile - overlap``; anything smaller cannot
@@ -449,6 +485,61 @@ class OnnxUpscaler:
             self.scale_factor = round(up.shape[0] / rgb.shape[0])
             print(f"model: inferred scale factor x{self.scale_factor}", file=sys.stderr)
 
+        out = av.VideoFrame.from_ndarray(up, format=rgb_format)
+        out.pts = frame.pts
+        out.time_base = frame.time_base
+        yield out
+
+    def flush(self) -> Iterable[av.VideoFrame]:
+        return ()
+
+
+class ChainedUpscaler:
+    """Runs multiple ``OnnxUpscaler`` stages sequentially on each frame.
+
+    Exposes the same ``FrameStage`` and array-level surface as ``OnnxUpscaler``
+    so both ``upscale-cli`` and ``infer_worker`` treat single and chained
+    models identically.
+    """
+
+    def __init__(self, stages: Sequence[ResolvedStage], ep: str = "auto",
+                 tile_size: int | str | None = None, overlap: int = 16,
+                 io_bits: int = 8):
+        if not stages:
+            raise ValueError("ChainedUpscaler requires at least one stage")
+        self.stages = tuple(stages)
+        self.io_bits = io_bits
+        self._reformatter = av.video.reformatter.VideoReformatter()
+        self.upscalers = [
+            OnnxUpscaler(
+                str(stage.model_path), ep=ep, tile_size=tile_size,
+                overlap=overlap, io_bits=io_bits, channels=stage.channels,
+            )
+            for stage in self.stages
+        ]
+        self.scale_factor = combined_scale_factor(self.stages)
+        # If any stage fell back to CPU, surface CPUExecutionProvider so GPU
+        # guards (require_gpu_provider) refuse a partially CPU-bound chain.
+        providers = [u.active_provider for u in self.upscalers]
+        if "CPUExecutionProvider" in providers:
+            self.active_provider = "CPUExecutionProvider"
+        else:
+            self.active_provider = providers[0]
+
+    def _infer_with_fallback(self, rgb: np.ndarray) -> np.ndarray:
+        cur = rgb
+        for up in self.upscalers:
+            cur = up._infer_with_fallback(cur)
+        return cur
+
+    infer_array = _infer_with_fallback
+
+    def process(self, frame: av.VideoFrame) -> Iterable[av.VideoFrame]:
+        rgb_format = "rgb48le" if self.io_bits == 16 else "rgb24"
+        rgb = VideoColor.resolve(frame, frame.width, frame.height).to_rgb(
+            self._reformatter, frame, rgb_format,
+        ).to_ndarray(format=rgb_format)
+        up = self._infer_with_fallback(rgb)
         out = av.VideoFrame.from_ndarray(up, format=rgb_format)
         out.pts = frame.pts
         out.time_base = frame.time_base

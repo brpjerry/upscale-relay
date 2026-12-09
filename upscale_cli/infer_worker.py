@@ -17,6 +17,7 @@ Worker protocol (over stdin/stdout pipes, payloads in SharedMemory):
 
 from __future__ import annotations
 
+import json
 import os
 import queue
 import struct
@@ -25,7 +26,8 @@ import sys
 import threading
 from contextlib import suppress
 from multiprocessing import shared_memory
-from typing import Callable
+from pathlib import Path
+from typing import Callable, Sequence
 
 import numpy as np
 
@@ -121,19 +123,50 @@ def worker_main(argv: list[str] | None = None) -> int:
         return provider_check()
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", required=True)
+    parser.add_argument("--model")
+    parser.add_argument("--stages-json")
     parser.add_argument("--ep", default="tensorrt")
     parser.add_argument("--tile", default="none")
     parser.add_argument("--shm-in", required=True)
     parser.add_argument("--shm-out", required=True)
     parser.add_argument("--io-bits", type=int, choices=(8, 16), default=8)
     args = parser.parse_args(argv)
+    if not args.model and not args.stages_json:
+        parser.error("either --model or --stages-json is required")
 
-    from upscale_cli.infer import OnnxUpscaler
+    from upscale_cli.infer import ChainedUpscaler, OnnxUpscaler
+    from upscale_cli.manifest import ModelManifest, ResolvedStage, is_multi_manifest, load_model_spec
 
     tile = None if args.tile in ("none", "None") else (
         "auto" if args.tile == "auto" else int(args.tile))
-    up = OnnxUpscaler(args.model, ep=args.ep, tile_size=tile, io_bits=args.io_bits)
+    if args.stages_json:
+        raw_stages = json.loads(args.stages_json)
+        resolved = [
+            ResolvedStage(
+                model_path=Path(entry["model"]),
+                manifest=ModelManifest.load(entry["model"]),
+                channels=entry.get("channels", "rgb"),
+            )
+            for entry in raw_stages
+        ]
+        if len(resolved) == 1:
+            up = OnnxUpscaler(
+                str(resolved[0].model_path), ep=args.ep, tile_size=tile,
+                io_bits=args.io_bits, channels=resolved[0].channels,
+            )
+        else:
+            up = ChainedUpscaler(resolved, ep=args.ep, tile_size=tile, io_bits=args.io_bits)
+    elif is_multi_manifest(args.model):
+        spec = load_model_spec(args.model)
+        if len(spec.stages) == 1:
+            up = OnnxUpscaler(
+                str(spec.stages[0].model_path), ep=args.ep, tile_size=tile,
+                io_bits=args.io_bits, channels=spec.stages[0].channels,
+            )
+        else:
+            up = ChainedUpscaler(spec.stages, ep=args.ep, tile_size=tile, io_bits=args.io_bits)
+    else:
+        up = OnnxUpscaler(args.model, ep=args.ep, tile_size=tile, io_bits=args.io_bits)
     sample = np.dtype("<u2") if args.io_bits == 16 else np.dtype(np.uint8)
 
     shm_in = attach_shared_memory(args.shm_in)
@@ -162,6 +195,11 @@ def worker_main(argv: list[str] | None = None) -> int:
             rgb = np.ndarray((h, w, 3), dtype=sample, buffer=shm_in.buf)
             out = up._infer_with_fallback(rgb)
             oh, ow = out.shape[:2]
+            if out.nbytes > len(shm_out.buf):
+                raise ValueError(
+                    f"upscaled frame {ow}x{oh} ({out.nbytes} bytes) exceeds "
+                    f"worker output buffer ({len(shm_out.buf)} bytes)"
+                )
             dst = np.ndarray((oh, ow, 3), dtype=sample, buffer=shm_out.buf)
             np.copyto(dst, out)  # single copy, no intermediate bytes object
             stdout.write(_HDR.pack(oh, ow))
@@ -211,39 +249,60 @@ class SubprocessUpscaler:
     _max_in = _MAX_IN
     io_bits = 8
     _sample = np.dtype(np.uint8)
+    _stages: tuple = ()
 
-    def __init__(self, model_path: str, ep: str = "tensorrt",
+    def __init__(self, model_path: str | None = None, ep: str = "tensorrt",
                  tile_size: int | str | None = None, *,
                  max_input_hw: tuple[int, int] | None = None,
                  accept_provider: Callable[[str | None], None] | None = None,
-                 io_bits: int = 8):
+                 io_bits: int = 8,
+                 stages: Sequence | None = None):
         """``max_input_hw`` is the largest frame the caller will send, when it
         can exceed the default 2560x1440 capacity.  ``accept_provider`` sees
         the provider of every worker generation, the initial one and each
         crash replacement, and raises to refuse it.  ``io_bits`` 16 exchanges
-        rgb48le (uint16) frames, as ``OnnxUpscaler`` does."""
-        from upscale_cli.manifest import ModelManifest
+        rgb48le (uint16) frames, as ``OnnxUpscaler`` does.  ``stages`` passes
+        pre-resolved ``ResolvedStage`` entries for single or multi-model runs."""
+        from upscale_cli.manifest import combined_scale_factor, load_model_spec
 
         if io_bits not in (8, 16):
             raise ValueError("io_bits must be 8 or 16")
-        self.model_path = model_path
+        if stages is not None:
+            if not stages:
+                raise ValueError("stages must be non-empty")
+            self._stages = tuple(stages)
+            self.model_path = model_path or str(self._stages[0].model_path)
+            self.manifest = self._stages[0].manifest if len(self._stages) == 1 else None
+        else:
+            if not model_path:
+                raise ValueError("either model_path or stages is required")
+            self.model_path = model_path
+            spec = load_model_spec(model_path)
+            self._stages = spec.stages
+            self.manifest = spec.stages[0].manifest if not spec.is_multi else None
+        for stage in self._stages:
+            if stage.manifest.scale_factor is None:
+                raise ValueError(f"model {stage.model_path} needs a manifest with scale_factor")
         self.ep = ep
         self.tile_size = tile_size
         self.io_bits = io_bits
         self._sample = np.dtype("<u2") if io_bits == 16 else np.dtype(np.uint8)
         self._accept_provider = accept_provider
-        self.manifest = ModelManifest.load(model_path)
-        self.scale_factor = self.manifest.scale_factor
-        if self.scale_factor is None:
-            raise ValueError(f"model {model_path} needs a manifest with scale_factor")
+        self.scale_factor = combined_scale_factor(self._stages)
         self._max_in = _MAX_IN
-        in_bytes, out_bytes = _MAX_IN_BYTES, _MAX_OUT_BYTES
+        in_bytes = _MAX_IN_BYTES
         if max_input_hw is not None and (
             max_input_hw[0] > _MAX_IN[0] or max_input_hw[1] > _MAX_IN[1]
         ):
             self._max_in = (max(_MAX_IN[0], max_input_hw[0]), max(_MAX_IN[1], max_input_hw[1]))
             in_bytes = self._max_in[0] * self._max_in[1] * 3
-            out_bytes = in_bytes * self.scale_factor * self.scale_factor
+        if max_input_hw is not None:
+            out_bytes = max(
+                _MAX_OUT_BYTES,
+                max_input_hw[0] * max_input_hw[1] * 3 * self.scale_factor * self.scale_factor,
+            )
+        else:
+            out_bytes = max(_MAX_OUT_BYTES, in_bytes * self.scale_factor * self.scale_factor)
         in_bytes *= self._sample.itemsize
         out_bytes *= self._sample.itemsize
         self._lock = threading.Lock()
@@ -284,9 +343,24 @@ class SubprocessUpscaler:
 
     def _start_worker(self) -> None:
         tile = "none" if self.tile_size is None else str(self.tile_size)
-        command = build_worker_command(
-            self.model_path, self.ep, tile, self._shm_in.name, self._shm_out.name,
+        use_stages = bool(
+            self._stages and (len(self._stages) > 1 or self._stages[0].channels != "rgb")
         )
+        if use_stages:
+            stages_json = json.dumps([
+                {"model": str(s.model_path), "channels": s.channels}
+                for s in self._stages
+            ])
+            command = build_worker_command(
+                str(self._stages[0].model_path), self.ep, tile,
+                self._shm_in.name, self._shm_out.name,
+                stages_json=stages_json,
+            )
+        else:
+            model_arg = str(self._stages[0].model_path) if self._stages else self.model_path
+            command = build_worker_command(
+                model_arg, self.ep, tile, self._shm_in.name, self._shm_out.name,
+            )
         if self.io_bits != 8:
             command += ["--io-bits", str(self.io_bits)]
         self._proc = subprocess.Popen(
@@ -419,9 +493,11 @@ class SubprocessUpscaler:
 
 
 def build_worker_command(model: str, ep: str, tile: str,
-                         shm_in: str, shm_out: str) -> list[str]:
+                         shm_in: str, shm_out: str, *,
+                         stages_json: str | None = None) -> list[str]:
+    model_args = ["--stages-json", stages_json] if stages_json is not None else ["--model", model]
     args = [
-        "--model", model, "--ep", ep, "--tile", tile,
+        *model_args, "--ep", ep, "--tile", tile,
         "--shm-in", shm_in, "--shm-out", shm_out,
     ]
     if getattr(sys, "frozen", False):
