@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Sequence
 
 DEFAULT_MAX_HEIGHT = 2159  # inclusive ceiling: skip 4K (>= 2160) and UHD scope (>= 3840w)
@@ -87,6 +87,11 @@ def exceeds_bounds(
     return False
 
 
+def _default_max_height(scale_factor: int | None) -> int | None:
+    """1x restoration models do not enlarge frames, so default them to no cap."""
+    return None if scale_factor == 1 else DEFAULT_MAX_HEIGHT
+
+
 @dataclass
 class ModelManifest:
     scale_factor: int | None = None
@@ -97,7 +102,8 @@ class ModelManifest:
 
     @classmethod
     def generated_for(cls, model_path: str | Path) -> "ModelManifest":
-        return cls(scale_factor=infer_scale_factor(model_path))
+        scale = infer_scale_factor(model_path)
+        return cls(scale_factor=scale, max_height=_default_max_height(scale))
 
     @classmethod
     def load(cls, model_path: str | Path) -> "ModelManifest":
@@ -129,10 +135,11 @@ class ModelManifest:
         data = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
         if not isinstance(data, dict):
             raise ValueError(f"manifest {manifest_path} must be a JSON object")
+        scale_factor = data.get("scale_factor")
         max_height = (
             _validate_positive_bound(data["max_height"], "max_height")
             if "max_height" in data
-            else DEFAULT_MAX_HEIGHT
+            else _default_max_height(scale_factor)
         )
         max_width = (
             _validate_positive_bound(data["max_width"], "max_width")
@@ -140,7 +147,7 @@ class ModelManifest:
             else None
         )
         return cls(
-            scale_factor=data.get("scale_factor"),
+            scale_factor=scale_factor,
             channel_order=data.get("channel_order", "rgb"),
             value_range=tuple(data.get("value_range", (0.0, 1.0))),
             max_height=max_height,
@@ -277,15 +284,14 @@ class MissingStageModelsError(FileNotFoundError):
 
 def _resolve_stage_path(base_dir: Path, model_ref: str) -> Path:
     ref = Path(model_ref)
-    if ref.is_absolute():
+    win = PureWindowsPath(model_ref)
+    if ref.is_absolute() or ref.anchor or ref.drive or win.drive or win.anchor:
         raise ValueError(f"stage model path must be relative to models_dir: {model_ref!r}")
-    base_resolved = base_dir.resolve()
-    candidate = (base_resolved / ref).resolve()
-    try:
-        candidate.relative_to(base_resolved)
-    except ValueError as err:
-        raise ValueError(f"stage model path escapes models_dir: {model_ref!r}") from err
-    return candidate
+    if ".." in ref.parts or ".." in win.parts:
+        raise ValueError(f"stage model path escapes models_dir: {model_ref!r}")
+    # Keep symlinks inside models_dir working (e.g. linked from another library)
+    # instead of calling .resolve() on the target.
+    return base_dir / ref
 
 
 @dataclass(frozen=True)

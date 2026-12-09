@@ -7,9 +7,7 @@ import json
 from pathlib import Path
 
 import numpy as np
-import onnx
 import pytest
-from onnx import TensorProto, helper
 
 from upscale_cli.infer_worker import SubprocessUpscaler, build_worker_command
 from upscale_cli.manifest import (
@@ -24,7 +22,6 @@ from upscale_cli.manifest import (
     multi_model_name,
     resolve_stages,
 )
-from upscale_cli.wrap_uint8 import wrap_rgb48_io, wrap_uint8_io
 
 _BT709 = np.array([0.2126, 0.7152, 0.0722], dtype=np.float64)
 
@@ -34,7 +31,10 @@ def _luma(rgb: np.ndarray) -> np.ndarray:
 
 
 def _make_channel_scale_1x_onnx(path: Path, factors: tuple[float, float, float]) -> Path:
-    """Create a 1x ONNX model that multiplies RGB channels by ``factors``."""
+    """Create a 1x ONNX model that multiplies input channels by ``factors``."""
+    onnx = pytest.importorskip("onnx")
+    from onnx import TensorProto, helper
+
     x = helper.make_tensor_value_info("in", TensorProto.FLOAT, [1, 3, "h", "w"])
     y = helper.make_tensor_value_info("out", TensorProto.FLOAT, [1, 3, "h", "w"])
     w = helper.make_tensor(
@@ -50,6 +50,9 @@ def _make_channel_scale_1x_onnx(path: Path, factors: tuple[float, float, float])
 
 def _make_nearest_2x_onnx(path: Path) -> Path:
     """Create a minimal 2x nearest-neighbor ONNX model with dynamic H/W."""
+    onnx = pytest.importorskip("onnx")
+    from onnx import TensorProto, helper
+
     x = helper.make_tensor_value_info("in", TensorProto.FLOAT, [1, 3, "h", "w"])
     y = helper.make_tensor_value_info("out", TensorProto.FLOAT, [1, 3, "h2", "w2"])
     roi = helper.make_tensor("roi", TensorProto.FLOAT, [0], [])
@@ -88,11 +91,23 @@ def test_exceeds_bounds_handles_standard_and_scope_resolutions(w, h, mh, mw, exp
 
 
 # Bugs caught: 0, False positives: 0
-def test_legacy_manifest_defaults_max_height_and_explicit_null_disables(tmp_path):
+def test_legacy_manifest_defaults_max_height_and_1x_has_no_default_cap(tmp_path):
     legacy = tmp_path / "legacy_2x.onnx"
     legacy.touch()
     legacy.with_suffix(".json").write_text('{"scale_factor": 2}', encoding="utf-8")
     assert ModelManifest.load(legacy).max_height == DEFAULT_MAX_HEIGHT
+
+    # 1x restoration models do not enlarge frames, so they default to no cap
+    # (both generated sidecars and legacy manifests without max_height).
+    denoise = tmp_path / "1x_denoise.onnx"
+    denoise.touch()
+    assert ModelManifest.load(denoise).max_height is None
+    assert len(resolve_stages(denoise, 3840, 2160)) == 1
+
+    legacy_1x = tmp_path / "legacy_1x.onnx"
+    legacy_1x.touch()
+    legacy_1x.with_suffix(".json").write_text('{"scale_factor": 1}', encoding="utf-8")
+    assert ModelManifest.load(legacy_1x).max_height is None
 
     unlimited = tmp_path / "unlimited_2x.onnx"
     unlimited.touch()
@@ -109,7 +124,7 @@ def test_legacy_manifest_defaults_max_height_and_explicit_null_disables(tmp_path
 
 
 # Bugs caught: 0, False positives: 0
-def test_multi_manifest_validation_missing_traversal_and_chroma_scale(tmp_path):
+def test_multi_manifest_validation_missing_traversal_symlinks_and_chroma_scale(tmp_path):
     assert is_multi_manifest("Foo.multi.json")
     assert multi_model_name("path/to/SD_Anime.multi.json") == "SD_Anime"
 
@@ -123,13 +138,37 @@ def test_multi_manifest_validation_missing_traversal_and_chroma_scale(tmp_path):
     assert "absent_2x.onnx" in str(exc.value)
     assert "https://example.invalid/model" in str(exc.value)
 
-    # Path traversal rejected
-    escape_preset = tmp_path / "escape.multi.json"
-    escape_preset.write_text(json.dumps({
-        "stages": [{"model": "../outside.onnx"}],
+    # Path traversal and drive-relative paths rejected
+    for bad_ref, pattern in (
+        ("../outside.onnx", "escapes"),
+        ("/etc/outside.onnx", "relative"),
+        ("C:drive_rel.onnx", "relative"),
+    ):
+        escape_preset = tmp_path / "escape.multi.json"
+        escape_preset.write_text(json.dumps({
+            "stages": [{"model": bad_ref}],
+        }), encoding="utf-8")
+        with pytest.raises(ValueError, match=pattern):
+            load_model_spec(escape_preset)
+
+    # Symlinked model inside models_dir pointing to a shared external folder works
+    external = tmp_path / "shared_store"
+    external.mkdir()
+    real_model = external / "2x_shared.onnx"
+    real_model.touch()
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    link = models_dir / "2x_shared.onnx"
+    try:
+        link.symlink_to(real_model)
+    except OSError as err:
+        pytest.skip(f"symlinks unavailable: {err}")
+    symlink_preset = models_dir / "linked.multi.json"
+    symlink_preset.write_text(json.dumps({
+        "stages": [{"model": "2x_shared.onnx"}],
     }), encoding="utf-8")
-    with pytest.raises(ValueError, match="escapes"):
-        load_model_spec(escape_preset)
+    spec = load_model_spec(symlink_preset)
+    assert spec.stages[0].model_path == link
 
     # Chroma mode rejected on 2x model
     m2x = tmp_path / "2x_dummy.onnx"
@@ -182,6 +221,9 @@ def test_resolve_stages_filters_sd_hd_and_4k_uniformly(tmp_path):
 
 # Bugs caught: 0, False positives: 0
 def test_wrap_chroma_builds_valid_8bit_and_16bit_onnx_graphs(tmp_path):
+    onnx = pytest.importorskip("onnx")
+    from upscale_cli.wrap_uint8 import wrap_rgb48_io, wrap_uint8_io
+
     m1x = _make_channel_scale_1x_onnx(tmp_path / "1x_shift.onnx", (0.4, 0.8, 1.0))
     raw = onnx.load(str(m1x))
     w8 = wrap_uint8_io(raw, (0.0, 1.0), "rgb", channels="chroma")
@@ -191,13 +233,20 @@ def test_wrap_chroma_builds_valid_8bit_and_16bit_onnx_graphs(tmp_path):
 
 
 # Bugs caught: 0, False positives: 0
-def test_chroma_only_preserves_luma_and_matches_numpy_in_8bit_and_16bit(tmp_path):
+@pytest.mark.parametrize("channel_order", ["rgb", "bgr"])
+def test_chroma_only_preserves_luma_and_matches_numpy_in_8bit_and_16bit(tmp_path, channel_order):
+    pytest.importorskip("onnx")
     try:
         from upscale_cli.infer import OnnxUpscaler, apply_chroma_only
     except ImportError:
         pytest.skip("onnxruntime not installed")
-    # Model shifts both luma and chroma heavily (halves R, keeps G, boosts B).
-    m1x = _make_channel_scale_1x_onnx(tmp_path / "1x_shift.onnx", (0.4, 0.8, 1.0))
+    # Model shifts both luma and chroma heavily.
+    m1x = _make_channel_scale_1x_onnx(tmp_path / f"1x_shift_{channel_order}.onnx", (0.4, 0.8, 1.0))
+    m1x.with_suffix(".json").write_text(json.dumps({
+        "scale_factor": 1,
+        "channel_order": channel_order,
+        "value_range": [0.0, 1.0],
+    }), encoding="utf-8")
 
     rng = np.random.default_rng(7)
     # Stay away from 0/255 clip boundaries so exact Y preservation holds everywhere.
@@ -212,11 +261,11 @@ def test_chroma_only_preserves_luma_and_matches_numpy_in_8bit_and_16bit(tmp_path
     np_ref = apply_chroma_only(img8, raw_out)
 
     # Full RGB model dropped luma dramatically; chroma-only keeps input luma within 1 LSB.
-    assert np.mean(np.abs(_luma(raw_out) - _luma(img8))) > 20.0
+    assert np.mean(np.abs(_luma(raw_out) - _luma(img8))) > 15.0
     assert np.max(np.abs(_luma(chr_out) - _luma(img8))) <= 1.0
-    # Chroma actually changed (R-B shifted toward the model's output).
+    # Chroma actually changed.
     assert np.mean(np.abs(chr_out.astype(float) - img8.astype(float))) > 15.0
-    # Wrapped ONNX graph matches numpy reference within 1 LSB.
+    # Wrapped ONNX graph matches numpy reference within 1 LSB (including BGR).
     assert np.max(np.abs(chr_out.astype(int) - np_ref.astype(int))) <= 1
 
     # 16-bit (rgb48le) path preserves luma too (10-bit wrapper quantization = ~64 LSB in uint16).
@@ -229,7 +278,9 @@ def test_chroma_only_preserves_luma_and_matches_numpy_in_8bit_and_16bit(tmp_path
 
 
 # Bugs caught: 0, False positives: 0
-def test_chained_upscaler_and_subprocess_worker_run_1x_chroma_2x_2x(tmp_path):
+@pytest.mark.parametrize("io_bits", [8, 16])
+def test_chained_upscaler_and_subprocess_worker_run_1x_chroma_2x_2x(tmp_path, io_bits):
+    pytest.importorskip("onnx")
     try:
         from upscale_cli.infer import ChainedUpscaler
     except ImportError:
@@ -250,20 +301,23 @@ def test_chained_upscaler_and_subprocess_worker_run_1x_chroma_2x_2x(tmp_path):
     assert len(stages) == 3
 
     rng = np.random.default_rng(11)
-    img = rng.integers(50, 200, size=(24, 32, 3), dtype=np.uint8)
+    img8 = rng.integers(50, 200, size=(24, 32, 3), dtype=np.uint8)
+    img = (img8.astype(np.uint16) * 257) if io_bits == 16 else img8
 
-    chain = ChainedUpscaler(stages, ep="cpu")
+    chain = ChainedUpscaler(stages, ep="cpu", io_bits=io_bits)
     assert chain.scale_factor == 4
     out_inproc = chain.infer_array(img)
     assert out_inproc.shape == (96, 128, 3)
+    assert out_inproc.dtype == img.dtype
 
     worker = SubprocessUpscaler(
-        str(preset), ep="cpu", max_input_hw=(24, 32), stages=stages,
+        str(preset), ep="cpu", max_input_hw=(24, 32), io_bits=io_bits, stages=stages,
     )
     try:
         assert worker.scale_factor == 4
         out_worker = worker.infer_array(img)
         assert out_worker.shape == (96, 128, 3)
+        assert out_worker.dtype == img.dtype
         assert np.array_equal(out_worker, out_inproc)
     finally:
         worker.close()
@@ -288,6 +342,7 @@ def test_repo_shipped_preset_parses_cleanly():
 
 # Bugs caught: 0, False positives: 0
 def test_cli_run_executes_multi_preset_and_skips_when_exceeding_max_height(tmp_path):
+    pytest.importorskip("onnx")
     try:
         import upscale_cli.infer  # noqa: F401
     except ImportError:
@@ -313,7 +368,7 @@ def test_cli_run_executes_multi_preset_and_skips_when_exceeding_max_height(tmp_p
     with av.open(str(out_up)) as c:
         assert (c.streams.video[0].width, c.streams.video[0].height) == (256, 192)
 
-    # Now set max_height below the 48p clip -> skips all stages (passthrough dims).
+    # Multi preset exceeding max_height -> skips all stages (passthrough dims).
     preset_skip = tmp_path / "skip.multi.json"
     preset_skip.write_text(json.dumps({
         "max_height": 32,
@@ -322,4 +377,14 @@ def test_cli_run_executes_multi_preset_and_skips_when_exceeding_max_height(tmp_p
     out_skip = tmp_path / "out_skip.mkv"
     assert main(["run", str(src), str(out_skip), "--model", str(preset_skip), "--ep", "cpu", "--hwaccel", "none", "--preset", "ultrafast"]) == 0
     with av.open(str(out_skip)) as c:
+        assert (c.streams.video[0].width, c.streams.video[0].height) == (64, 48)
+
+    # Single .onnx model whose sidecar max_height is below source height also skips.
+    m_capped = _make_nearest_2x_onnx(tmp_path / "2x_capped.onnx")
+    m_capped.with_suffix(".json").write_text(
+        json.dumps({"scale_factor": 2, "max_height": 32}), encoding="utf-8",
+    )
+    out_single_skip = tmp_path / "out_single_skip.mkv"
+    assert main(["run", str(src), str(out_single_skip), "--model", str(m_capped), "--ep", "cpu", "--hwaccel", "none", "--preset", "ultrafast"]) == 0
+    with av.open(str(out_single_skip)) as c:
         assert (c.streams.video[0].width, c.streams.video[0].height) == (64, 48)

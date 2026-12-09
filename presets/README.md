@@ -21,13 +21,14 @@ ceiling (with a 16:9-derived `max_width` so 2.39:1 scope crops like
 
 * On a 576p/720p SD anime source, `SD_Anime_Defringe_Grain.multi.json` runs
   all three stages (`1x chroma -> 2x SD -> 2x HD`, 4x total).
-* On a 1080p source, Stage 1 (`max_height: 720`) skips automatically so the
-  chain runs `1x chroma -> 2x HD` (2x total -> 4K).
+* On a 1080p source, the 2x SD stage (`max_height: 720`) skips automatically so
+  the chain runs `1x chroma -> 2x HD` (2x total -> 4K).
 * On a 4K source (`>= 2160p` or `>= 3840w`), all stages skip (passthrough).
 
 ## Included presets
 
 * [`SD_Anime_Defringe_Grain.multi.json`](SD_Anime_Defringe_Grain.multi.json) —
   Removes chroma fringing on SD/576p anime while keeping original background
-  grain/paper texture, then upscales to 4K (`~16.5 ms` / `~61 fps` on RTX 5090
-  TensorRT FP16 at 1024x576).
+  grain/paper texture, then upscales to 4K (`~16.5 ms` GPU / `~18.4 ms`
+  end-to-end through `SubprocessUpscaler`, ~54–61 fps on RTX 5090 TensorRT FP16
+  at 1024x576).

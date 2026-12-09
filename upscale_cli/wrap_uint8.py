@@ -111,11 +111,11 @@ def wrap_uint8_io(model: onnx.ModelProto, value_range: tuple[float, float],
     post_nodes.append(helper.make_node("Mul", [cur, _PREFIX + "denorm"], [_PREFIX + "descaled"],
                                        name=_PREFIX + "mul_out"))
     cur = _PREFIX + "descaled"
-    if channel_order == "bgr":
-        post_nodes.append(helper.make_node("Gather", [cur, _PREFIX + "chidx"], [_PREFIX + "swapback"],
-                                           name=_PREFIX + "swap_out", axis=1))
-        cur = _PREFIX + "swapback"
     if channels == "chroma":
+        if channel_order == "bgr":
+            post_nodes.append(helper.make_node("Gather", [cur, _PREFIX + "chidx"], [_PREFIX + "swapback"],
+                                               name=_PREFIX + "swap_out", axis=1))
+            cur = _PREFIX + "swapback"
         # Clip model output before extracting Y/CbCr so out-of-range overshoot
         # cannot shift the luma difference, then restore input luma Y.
         post_nodes.append(helper.make_node(
@@ -137,6 +137,10 @@ def wrap_uint8_io(model: onnx.ModelProto, value_range: tuple[float, float],
         "Clip", [_PREFIX + "rounded", _PREFIX + "clip_min", _PREFIX + "clip_max"],
         [_PREFIX + "clipped"], name=_PREFIX + "clip_out"))
     cur = _PREFIX + "clipped"
+    if channels != "chroma" and channel_order == "bgr":
+        post_nodes.append(helper.make_node("Gather", [cur, _PREFIX + "chidx"], [_PREFIX + "swapback"],
+                                           name=_PREFIX + "swap_out", axis=1))
+        cur = _PREFIX + "swapback"
     # Tail order matters twice over: TensorRT allows uint8 only at network
     # boundaries (so Cast must come after everything else), and measured
     # engines with a float Transpose -> Cast NHWC tail are 3-5x FASTER than a
@@ -226,11 +230,11 @@ def wrap_rgb48_io(model: onnx.ModelProto, value_range: tuple[float, float],
         helper.make_node("Mul", [p + "shifted", p + "inv_span"], [p + "unit_out"], name=p + "unit_out"),
     ]
     cur = p + "unit_out"
-    if channel_order == "bgr":
-        post.append(helper.make_node("Gather", [cur, p + "chidx"], [p + "swapback"],
-                                     name=p + "swap_out", axis=1))
-        cur = p + "swapback"
     if channels == "chroma":
+        if channel_order == "bgr":
+            post.append(helper.make_node("Gather", [cur, p + "chidx"], [p + "swapback"],
+                                         name=p + "swap_out", axis=1))
+            cur = p + "swapback"
         post += [
             helper.make_node("Clip", [cur, p + "zero", p + "one"], [p + "unit_clipped"],
                              name=p + "clip_pre_chroma"),
@@ -249,6 +253,10 @@ def wrap_rgb48_io(model: onnx.ModelProto, value_range: tuple[float, float],
                          name=p + "clip"),
     ]
     cur = p + "v"
+    if channels != "chroma" and channel_order == "bgr":
+        post.append(helper.make_node("Gather", [cur, p + "chidx"], [p + "swapback"],
+                                     name=p + "swap_out", axis=1))
+        cur = p + "swapback"
     post += [
         # rgb48le bytes of v * 64 + (v >> 4): high v >> 2, low
         # (v & 3) << 6 | v >> 4. Every intermediate is a small integer.
