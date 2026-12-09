@@ -6,8 +6,13 @@ to download the referenced `.onnx` models in each stage's `source` field.
 
 ## Using a preset
 
-1. Download the `.onnx` files listed in the preset's `stages` into your models
-   directory (for example `~/.local/share/upscale-relay/models`).
+1. Obtain each `.onnx` file listed in the preset's `stages` (using the URL in
+   each stage's `source` field) and place it in your models directory (for
+   example `~/.local/share/upscale-relay/models`) using the **exact** filename
+   referenced in the preset. Where a stage's `source` provides PyTorch `.pth`
+   weights (for example OpenModelDB's `1x-BleedOut-Compact`), convert it to
+   ONNX (opset 17, dynamic `H`/`W`, FP32 or FP16; TRT builds FP16 engines from
+   either) and name the exported file to match the stage's `model` field.
 2. Copy the `.multi.json` file into that same directory.
 3. Select `SD_Anime_Defringe_Grain` (the file name without `.multi.json`) from
    the server, or run offline with
