@@ -1434,10 +1434,7 @@ class Pipeline:
                 tags = fill_unspecified(tags, self.video.color_tags)
             # Published before the frame is queued, so later stages see them.
             # (Never on a mapped epoch: its colour is the mapping's.)
-            self._source_color = VideoColor.resolve_values(
-                *tags, self.video.width, self.video.height,
-                chroma_location=int(frame.chroma_location),
-            )
+            self._source_color = VideoColor.resolve_values(*tags, self.video.width, self.video.height)
             self._native_color = self._source_color
             self._hdr_signalling = self._deep_hevc and (
                 self.dolby_vision_rpu or self._source_color.is_hdr

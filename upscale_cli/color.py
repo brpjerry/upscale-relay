@@ -79,24 +79,16 @@ class VideoColor:
     range: int
     primaries: int
     transfer: int
-    # MPEG-2/H.264/HEVC/AV1 and mpv default unspecified 4:2:0 chroma siting to
-    # LEFT; libswscale otherwise falls back to CENTER (JPEG), shifting chroma
-    # +0.5 luma px right on untagged sources.
-    chroma_location: int = _CHROMA_LOC_LEFT
 
     @classmethod
     def resolve(cls, tags, width: int, height: int) -> "VideoColor":
         """From anything carrying FFmpeg colour tags (a frame or codec context)."""
-        return cls.resolve_values(
-            *color_tags_of(tags), width, height,
-            chroma_location=int(getattr(tags, "chroma_location", _CHROMA_LOC_UNSPECIFIED)),
-        )
+        return cls.resolve_values(*color_tags_of(tags), width, height)
 
     @classmethod
     def resolve_values(
         cls, matrix: int, color_range: int, primaries: int, transfer: int,
         width: int, height: int,
-        chroma_location: int = _CHROMA_LOC_UNSPECIFIED,
     ) -> "VideoColor":
         """Fill unspecified tags as mpv would for a ``width`` x ``height`` source.
 
@@ -119,9 +111,7 @@ class VideoColor:
                 primaries = _PRI_BT709
         if transfer in _UNSPECIFIED:
             transfer = _TRC_BT709
-        if chroma_location == _CHROMA_LOC_UNSPECIFIED:
-            chroma_location = _CHROMA_LOC_LEFT
-        return cls(matrix, color_range, primaries, transfer, chroma_location)
+        return cls(matrix, color_range, primaries, transfer)
 
     @property
     def _sws_matrix(self) -> int:
@@ -138,8 +128,10 @@ class VideoColor:
         target.color_range = self.range
         target.color_primaries = self.primaries
         target.color_trc = self.transfer
-        if hasattr(target, "chroma_location"):
-            target.chroma_location = self.chroma_location
+        # Fill only an unspecified siting so a decoded frame's explicit
+        # TOPLEFT/CENTER siting is never overwritten.
+        if getattr(target, "chroma_location", None) == _CHROMA_LOC_UNSPECIFIED:
+            target.chroma_location = _CHROMA_LOC_LEFT
 
     @property
     def is_hdr(self) -> bool:
@@ -151,9 +143,12 @@ class VideoColor:
         describes (RGB frames pass through)."""
         if frame.format.is_rgb:
             return reformatter.reformat(frame, format=format)
+        # MPEG-2/H.264/HEVC/AV1 and mpv default unspecified 4:2:0 chroma siting
+        # to LEFT; libswscale otherwise falls back to CENTER (JPEG), shifting
+        # chroma +0.5 luma px right on untagged sources.
         orig_loc = frame.chroma_location
         if orig_loc == _CHROMA_LOC_UNSPECIFIED:
-            frame.chroma_location = self.chroma_location
+            frame.chroma_location = _CHROMA_LOC_LEFT
         try:
             return reformatter.reformat(
                 frame, format=format,
@@ -167,11 +162,14 @@ class VideoColor:
     def to_output(self, reformatter, frame, *, width=None, height=None,
                   pix_fmt: str, interpolation=None):
         """Scale and convert an RGB frame, or a YUV frame this describes, to
-        the encoder's YUV format with this matrix, range and chroma siting."""
+        the encoder's YUV format with this matrix, range and LEFT chroma siting."""
+        # PyAV's CodecContext cannot signal non-LEFT chroma_location, so RGB->YUV
+        # always subsamples at LEFT (what encoders signal and players assume).
+        # Explicit non-LEFT YUV frames on the passthrough path keep their siting.
         orig_loc = frame.chroma_location
         override_loc = frame.format.is_rgb or orig_loc == _CHROMA_LOC_UNSPECIFIED
         if override_loc:
-            frame.chroma_location = self.chroma_location
+            frame.chroma_location = _CHROMA_LOC_LEFT
         result = None
         try:
             if frame.format.is_rgb:
