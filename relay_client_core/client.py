@@ -441,6 +441,9 @@ class SessionInfo:
     source_has_auxiliary: bool | None = None
     # The model sent in open_session (SessionConfig.model).
     model: str | None = None
+    # True when the server skipped every stage for exceeding manifest
+    # max_height/max_width and ran passthrough instead.
+    model_skipped_by_bounds: bool = False
     # The source's stored (width, height) when the client read it (uplink).
     source_size: tuple[int, int] | None = None
     # What the downlink carries (docs/PROTOCOL.md session_opened): 8 or 10
@@ -1126,6 +1129,7 @@ class RelayClient:
                 if type(msg.get("source_has_auxiliary")) is bool else None
             ),
             model=model,
+            model_skipped_by_bounds=msg.get("model_skipped_by_bounds") is True,
             source_size=source_size,
             downlink_bit_depth=(
                 msg["downlink_bit_depth"] if msg.get("downlink_bit_depth") in (8, 10) else 8

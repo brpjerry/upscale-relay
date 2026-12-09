@@ -68,7 +68,12 @@ Resolution ceilings (including skipping 4K and UHD-scope sources such as
 3840x2160 and 3840x1600) are enforced server-side via each model's or
 `.multi.json` preset's `max_height` manifest (default `2159` for >1x upscalers,
 uncapped for 1x models), so no client-side pre-probe or 4K passthrough toggle
-is needed.
+is needed. When the server skips every stage for exceeding `max_height` /
+`max_width`, `session_opened.model_skipped_by_bounds` is `true` and the
+now-playing line reads `passthrough (above max resolution)`. Users who want a
+1x model to skip 4K sources should set an explicit `max_height` (such as
+`2159`) in that model's `.json` sidecar; resolution guards require a server
+with manifest `max_height` support.
 
 HDR sources (PQ or HLG) always stream with 10-bit color and their HDR metadata:
 mastering display and light level, HDR10+, and the Dolby Vision RPU of a

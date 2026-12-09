@@ -2625,6 +2625,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
         # frame. The live buffer report applies the usual server watermark.
         output = f"{session.downlink_width}×{session.downlink_height}"
         model = getattr(session, "model", None) or cfg.model
+        if getattr(session, "model_skipped_by_bounds", False) and model != "passthrough":
+            model = "passthrough (above max resolution)"
         self._show_now_playing(
             Path(path).name,
             f"{model} · {self.tier_combo.currentText()} · {output}",
