@@ -1,13 +1,18 @@
-"""Regenerate ``packaging/icon.ico`` from the tray logo drawing.
+"""Regenerate ``packaging/icon.ico`` and ``packaging/arch/upscale-relay.svg``.
 
-The .ico is checked in and embedded into the frozen exes by PyInstaller's
-``--icon`` flag (see .github/workflows/ci.yml), so the release workflow
-never has to render it. Run this manually after changing ``paint_logo`` in
-``relay_server.logo``:
+Both assets are checked in so release builds never have to spin up Qt to
+render them:
+- ``packaging/icon.ico`` is embedded into the frozen Windows exes by
+  PyInstaller's ``--icon`` flag (see ``.github/workflows/ci.yml``).
+- ``packaging/arch/upscale-relay.svg`` is installed into the hicolor icon
+  theme by ``PKGBUILD.in`` for ``upscale-relay-client.desktop`` and the Linux
+  autostart entry.
+
+Run this after changing ``desktop_client.logo``:
 
     python packaging/make_icon.py
 
-The container is assembled by hand because Qt's ICO writer stores a single
+The ICO container is assembled by hand because Qt's ICO writer stores a single
 image; Windows expects the full size ladder (PNG-compressed entries are valid
 from Vista on).
 """
@@ -18,21 +23,17 @@ import struct
 import sys
 from pathlib import Path
 
-_SIZES = (16, 24, 32, 48, 64, 128, 256)
-
 
 def main() -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    # Run on the native platform: offscreen has no font database here, which
-    # turns the drawn glyph into a tofu box.
     from PySide6.QtCore import QBuffer, QIODevice
     from PySide6.QtWidgets import QApplication
 
     QApplication.instance() or QApplication(sys.argv)
-    from relay_server.logo import paint_logo
+    from desktop_client.logo import ICON_SIZES, logo_svg, paint_logo
 
     pngs = []
-    for size in _SIZES:
+    for size in ICON_SIZES:
         buf = QBuffer()
         buf.open(QIODevice.WriteOnly)
         paint_logo(size).save(buf, "PNG")
@@ -48,9 +49,13 @@ def main() -> None:
         images += png
         offset += len(png)
 
-    path = Path(__file__).with_name("icon.ico")
-    path.write_bytes(bytes(header + images))
-    print(f"wrote {path} ({path.stat().st_size} bytes, sizes {_SIZES})")
+    ico_path = Path(__file__).with_name("icon.ico")
+    ico_path.write_bytes(bytes(header + images))
+    print(f"wrote {ico_path} ({ico_path.stat().st_size} bytes, sizes {ICON_SIZES})")
+
+    svg_path = Path(__file__).parent / "arch" / "upscale-relay.svg"
+    svg_path.write_text(logo_svg(), encoding="utf-8")
+    print(f"wrote {svg_path} ({svg_path.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":

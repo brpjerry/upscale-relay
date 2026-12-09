@@ -121,6 +121,76 @@ def test_make_icon_is_non_null(app):
     assert not make_icon().isNull()
 
 
+# Bugs caught: 0, False positives: 0
+def test_logo_renders_flat_oled_palette_at_tray_and_app_sizes(app):
+    from PySide6.QtGui import QImage
+    from desktop_client.logo import (
+        ARROW_COLOR,
+        BG_COLOR,
+        FRAME_COLOR,
+        ICON_SIZES,
+        TILE_COLOR,
+        paint_logo,
+    )
+
+    for size in (16, 24, 64, 256):
+        image = paint_logo(size).toImage().convertToFormat(QImage.Format_ARGB32)
+        assert image.width() == size and image.height() == size
+        # Outer corners stay transparent around the squircle.
+        assert image.pixelColor(0, 0).alpha() == 0
+        # Interior center contains opaque OLED-black, white frame, violet tile, and cyan arrow.
+        colors = {
+            image.pixelColor(x, y).name()
+            for y in range(size)
+            for x in range(size)
+            if image.pixelColor(x, y).alpha() == 255
+        }
+        assert BG_COLOR in colors
+        assert FRAME_COLOR in colors
+        assert TILE_COLOR in colors
+        if size >= 24:
+            assert ARROW_COLOR in colors
+    assert set(ICON_SIZES) >= {16, 24, 32, 48, 64, 128, 256}
+
+
+# Bugs caught: 0, False positives: 0
+def test_checked_in_icon_assets_match_logo_module(app):
+    from pathlib import Path
+    import struct
+    from desktop_client.logo import ICON_SIZES, logo_svg
+
+    root = Path(__file__).resolve().parents[1]
+    svg_path = root / "packaging" / "arch" / "upscale-relay.svg"
+    assert svg_path.read_text(encoding="utf-8") == logo_svg()
+
+    ico_bytes = (root / "packaging" / "icon.ico").read_bytes()
+    reserved, kind, count = struct.unpack_from("<HHH", ico_bytes, 0)
+    assert (reserved, kind) == (0, 1)
+    assert count == len(ICON_SIZES)
+    sizes = []
+    for i in range(count):
+        w, h, _, _, _, _, length, offset = struct.unpack_from("<BBBBHHII", ico_bytes, 6 + 16 * i)
+        assert w == h
+        sizes.append(256 if w == 0 else w)
+        assert ico_bytes[offset : offset + 8] == b"\x89PNG\r\n\x1a\n"
+        assert offset + length <= len(ico_bytes)
+    assert tuple(sizes) == ICON_SIZES
+
+
+# Bugs caught: 0, False positives: 0
+def test_sidebar_logo_widget_paints_cleanly(app):
+    from desktop_client.widgets import Logo
+
+    widget = Logo()
+    try:
+        pixmap = widget.grab()
+        assert not pixmap.isNull()
+        assert pixmap.width() >= 28 and pixmap.height() >= 28
+    finally:
+        widget.close()
+        widget.deleteLater()
+
+
 def test_autostart_launch_command_is_quoted():
     command = autostart.launch_command()
     assert command.startswith('"')
@@ -182,6 +252,7 @@ def test_linux_autostart_entry_quotes_exec_and_marks_sign_in(tmp_path, monkeypat
     autostart.set_enabled(True)
     entry = (tmp_path / "config" / "autostart" / "upscale-relay-server.desktop").read_text()
     assert 'Exec="/opt/my apps/100%%/relay-server-gui" --autostart\n' in entry
+    assert "Icon=upscale-relay\n" in entry
 
 
 # Bugs caught: 0, False positives: 0

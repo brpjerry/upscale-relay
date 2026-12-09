@@ -20,7 +20,7 @@ _EXPECTED = {
     "client": (
         {"desktop_client", "relay_client_core"},
         {"relay-client", "relay-desktop"},
-        {"upscale-relay-client.desktop"},
+        {"upscale-relay-client.desktop", "upscale-relay.svg"},
     ),
     "server": (
         {"relay_server", "upscale_cli"},
@@ -87,6 +87,7 @@ def test_each_package_contains_only_its_code_and_metadata(tmp_path):
     assert f"pkgver={release}{prerelease.replace('.', '')}\n" in recipe
     assert "pkgrel=1\n" in recipe
     assert not re.search(r"@[A-Z_]+@", recipe)  # every placeholder filled
+    assert "usr/share/icons/hicolor/scalable/apps/upscale-relay.svg" in recipe
     assert (tmp_path / "upscale-relay-server.install").is_file()
 
 
