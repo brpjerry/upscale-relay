@@ -95,15 +95,6 @@ class AppSettings:
         self._qs.setValue("session/model", v)
 
     @property
-    def passthrough_4k(self) -> bool:
-        """Stream 4K and larger sources with the passthrough model."""
-        return self._qs.value("session/passthrough_4k", False, type=bool)
-
-    @passthrough_4k.setter
-    def passthrough_4k(self, v: bool) -> None:
-        self._qs.setValue("session/passthrough_4k", bool(v))
-
-    @property
     def ten_bit_video(self) -> bool:
         """Stream every video at 10 bits through the relay, whatever the
         source's own depth. HDR sources always stream at 10 bits; off, every

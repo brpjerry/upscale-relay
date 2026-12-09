@@ -207,6 +207,7 @@ def test_server_advertises_and_streams_multi_preset(tmp_path):
                 display_w=256, display_h=192, resume=False,
             ))
             assert (opened.downlink_width, opened.downlink_height) == (256, 192)
+            assert opened.model_skipped_by_bounds is False
             async with aiohttp.ClientSession() as http:
                 async with http.get(f"http://127.0.0.1:{server.port}/status") as resp:
                     status = await resp.json()
@@ -247,6 +248,7 @@ def test_server_session_reports_passthrough_when_all_stages_skipped(tmp_path):
                 display_w=64, display_h=48, resume=False,
             ))
             assert (opened.downlink_width, opened.downlink_height) == (64, 48)
+            assert opened.model_skipped_by_bounds is True
             async with aiohttp.ClientSession() as http:
                 async with http.get(f"http://127.0.0.1:{server.port}/status") as resp:
                     status = await resp.json()
@@ -259,3 +261,29 @@ def test_server_session_reports_passthrough_when_all_stages_skipped(tmp_path):
             await server.stop()
 
     asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 1
+@pytest.mark.parametrize("raw,expected", [
+    ({}, False),
+    ({"model_skipped_by_bounds": False}, False),
+    ({"model_skipped_by_bounds": True}, True),
+    ({"model_skipped_by_bounds": "yes"}, False),
+])
+def test_session_info_parses_model_skipped_by_bounds(raw, expected):
+    client = RelayClient.__new__(RelayClient)
+    msg = {
+        "session_id": "s1",
+        "media_port": 8591,
+        "uplink_token": None,
+        "downlink_token": "tok",
+        "downlink_codec": "hevc",
+        "downlink_width": 3840,
+        "downlink_height": 2160,
+        **raw,
+    }
+    cfg = SessionConfig(path="clip.mkv", model="2x_demo", quality_tier="lossless-ffv1",
+                        display_w=3840, display_h=2160)
+    info = client._session_info(msg, cfg, {}, "2x_demo", (3840, 2160))
+    assert info.model == "2x_demo"
+    assert info.model_skipped_by_bounds is expected

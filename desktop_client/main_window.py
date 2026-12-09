@@ -55,7 +55,7 @@ from PySide6.QtWidgets import (
 )
 from qasync import asyncSlot
 
-from relay_client_core import RelayClient, SessionConfig, TeardownNotConfirmedError, is_4k_or_higher
+from relay_client_core import RelayClient, SessionConfig, TeardownNotConfirmedError
 
 from .chapters import (
     Chapter,
@@ -389,11 +389,6 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self.autoconnect_check.setChecked(self.settings.auto_connect)
         self.model_combo = QComboBox()
         self.model_combo.addItem(self.settings.model)
-        self.passthrough_4k_check = FlatSwitch("Use passthrough for 4K or higher resolution videos")
-        self.passthrough_4k_check.setToolTip(
-            "Stream videos 3840 wide or 2160 tall and up without the upscale model."
-        )
-        self.passthrough_4k_check.setChecked(self.settings.passthrough_4k)
         self.ten_bit_video_check = FlatSwitch("Use 10 bit video")
         self.ten_bit_video_check.setToolTip(
             "HDR videos always stream with 10-bit color. On, every other video does too: "
@@ -524,9 +519,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
             combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             combo.setToolTip(help_text)
             form.addRow(label, combo)
-        form.insertRow(1, self.passthrough_4k_check)  # qualifies the model choice
-        form.insertRow(3, self.ten_bit_video_check)  # ... and this the stream quality
-        form.insertRow(5, self.cache_size_hint)  # below the cache size
+        form.insertRow(2, self.ten_bit_video_check)  # qualifies the stream quality
+        form.insertRow(4, self.cache_size_hint)  # below the cache size
         self._show_cache_size_hint()
         streaming_layout.addLayout(form)
         streaming_layout.addWidget(self.deband_check)
@@ -969,7 +963,6 @@ class MainWindow(DesktopFeatures, QMainWindow):
         # activated fires only for a user choice, avoiding a restart while
         # capability refreshes repopulate these menus.
         self.model_combo.activated.connect(self.on_model_changed)
-        self.passthrough_4k_check.toggled.connect(self.on_passthrough_4k_changed)
         self.ten_bit_video_check.toggled.connect(self.on_ten_bit_video_changed)
         self.tier_combo.activated.connect(self.on_quality_tier_changed)
         self.cache_size_combo.activated.connect(self.on_cache_size_changed)
@@ -2470,7 +2463,6 @@ class MainWindow(DesktopFeatures, QMainWindow):
             fit_mode=self._fit_mode(),
             source=source,
             resize_algorithm=self._resize_algorithm(),
-            passthrough_4k=self.settings.passthrough_4k,
             # HDR always: mpv tone-maps it for an SDR screen from the real
             # 10-bit signal and its mastering metadata.
             high_bit_depth="all" if self.settings.ten_bit_video else "hdr",
@@ -2633,8 +2625,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
         # frame. The live buffer report applies the usual server watermark.
         output = f"{session.downlink_width}×{session.downlink_height}"
         model = getattr(session, "model", None) or cfg.model
-        if model == "passthrough" and cfg.model != "passthrough":
-            model = "passthrough (4K source)"
+        if getattr(session, "model_skipped_by_bounds", False) and model != "passthrough":
+            model = "passthrough (above max resolution)"
         self._show_now_playing(
             Path(path).name,
             f"{model} · {self.tier_combo.currentText()} · {output}",
@@ -2793,32 +2785,11 @@ class MainWindow(DesktopFeatures, QMainWindow):
         await self._restart_for_playback_setting()
 
     @asyncSlot(bool)
-    async def on_passthrough_4k_changed(self, enabled: bool) -> None:
-        self.settings.passthrough_4k = enabled
-        if self.model_combo.currentText() == "passthrough":
-            return
-        session = getattr(self.client, "session", None)
-        if session is None:
-            # Mid-restart, the open may have read the old value: reopen with
-            # the new one, as the other playback settings do (idle: no-op).
-            await self._restart_for_playback_setting()
-            return
-        # Restart only a stream whose model this changes. A server file
-        # opened with the option off was never measured, so it restarts.
-        if enabled:
-            size = getattr(session, "source_size", None)
-            if size is not None and not is_4k_or_higher(*size):
-                return
-        elif getattr(session, "model", None) != "passthrough":
-            return
-        await self._restart_for_playback_setting()
-
-    @asyncSlot(bool)
     async def on_ten_bit_video_changed(self, enabled: bool) -> None:
         self.settings.ten_bit_video = enabled
         session = getattr(self.client, "session", None)
         if session is None:
-            await self._restart_for_playback_setting()  # as passthrough_4k
+            await self._restart_for_playback_setting()
             return
         # Every SDR stream changes depth; an HDR source stays 10-bit either way
         # (a display-mapped one in its SDR epochs too), and a server without

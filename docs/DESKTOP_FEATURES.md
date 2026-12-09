@@ -64,18 +64,16 @@ actions supersede older startup work. Track choices are remapped using type,
 language, title, codec, channel/default/forced metadata, and duplicate occurrence
 rather than relying on old numeric IDs.
 
-**Use passthrough for 4K or higher resolution videos** (off by default) opens a
-source 3840 pixels wide or 2160 tall and up with the `passthrough` model instead
-of the selected one; the now-playing line then reads `passthrough (4K source)`.
-A model upscaling a 4K frame runs well below realtime (~123 ms per frame for a
-2x model on the RTX 5090) and its output is downscaled to the display anyway.
-An uploaded file's size comes from the client's own demux. A server-library file
-is probed through `/media` before the session opens (its header and libavformat's
-first-packet probe); when that probe fails the selected model is used. Over Wi-Fi
-the probe took ~20 ms for a file without attachments and 0.2-0.4 s for anime
-episodes, whose Matroska headers carry their subtitle fonts. Toggling the switch
-restarts only a stream whose model it changes, except that turning it on restarts
-a server-library file opened with it off, whose size was never read.
+Resolution ceilings (including skipping 4K and UHD-scope sources such as
+3840x2160 and 3840x1600) are enforced server-side via each model's or
+`.multi.json` preset's `max_height` manifest (default `2159` for >1x upscalers,
+uncapped for 1x models), so no client-side pre-probe or 4K passthrough toggle
+is needed. When the server skips every stage for exceeding `max_height` /
+`max_width`, `session_opened.model_skipped_by_bounds` is `true` and the
+now-playing line reads `passthrough (above max resolution)`. Users who want a
+1x model to skip 4K sources should set an explicit `max_height` (such as
+`2159`) in that model's `.json` sidecar; resolution guards require a server
+with manifest `max_height` support.
 
 HDR sources (PQ or HLG) always stream with 10-bit color and their HDR metadata:
 mastering display and light level, HDR10+, and the Dolby Vision RPU of a
