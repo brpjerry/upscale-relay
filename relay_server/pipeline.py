@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Callable
 
 import av
+import numpy as np
 
 from relay_media import AuxiliaryPacketInfo
 from relay_protocol import (
@@ -232,9 +233,16 @@ class _Frame:
     epoch: int
     pts: int | None
     frame: av.VideoFrame | None = None  # passthrough path
-    rgb: object | None = None  # ndarray path (after inference)
+    rgb: object | None = None  # ndarray path (RGB input or upscaled output)
+    release_rgb: Callable[[], None] | None = None  # frees leased shm_out slot
     hdr: DynamicHdr | None = None  # source dynamic metadata to write back
     static_hdr: StaticHdr | None = None  # the frame's static metadata, ditto
+
+    def release(self) -> None:
+        self.rgb = None
+        rel, self.release_rgb = self.release_rgb, None
+        if rel is not None:
+            rel()
 
 
 @dataclass(slots=True)
@@ -546,6 +554,7 @@ class Pipeline:
                             accept_provider=functools.partial(require_gpu_provider, ep=ep),
                             io_bits=io_bits,
                             stages=active_stages,
+                            out_slots=_QUEUE_DEPTH + 2,
                         )
                     else:
                         from upscale_cli.infer import ChainedUpscaler, OnnxUpscaler
@@ -643,7 +652,8 @@ class Pipeline:
             # per stage thread -- they are not thread-safe.
             self._reformatter = av.video.reformatter.VideoReformatter()  # finish thread
             self._crop_reformatter = av.video.reformatter.VideoReformatter()  # finish thread
-            self._in_reformatter = av.video.reformatter.VideoReformatter()  # infer thread
+            self._finish_rgb_frame: av.VideoFrame | None = None  # finish thread scratch RGB frame
+            self._in_reformatter = av.video.reformatter.VideoReformatter()  # decode thread (_put_decoded)
             # A mapped epoch decodes in its mapper (_ensure_mapper).
             self._decoder = None if self._mapped_epoch else self._open_decoder()
             self._epoch = 0  # decode-stage epoch (authoritative for stale drops)
@@ -979,7 +989,9 @@ class Pipeline:
         """Discard stale work and wake a worker blocked in Queue.get()."""
         try:
             while True:
-                q.get_nowait()
+                item = q.get_nowait()
+                if isinstance(item, _Frame):
+                    item.release()
         except queue.Empty:
             pass
         q.put_nowait(None)
@@ -1015,6 +1027,8 @@ class Pipeline:
             # queues that were retired here.
             for q in (self.in_q, self._q_dec, self._q_up):
                 self._replace_queue_with_stop(q)
+            if self.upscaler is not None and hasattr(self.upscaler, "cancel_leases"):
+                self.upscaler.cancel_leases()
             # A decode stage writing to a mapper, or its reader handing on a
             # frame, wakes once the subprocess is gone. Its owner (the
             # decode thread) releases the rest as it exits.
@@ -1070,6 +1084,7 @@ class Pipeline:
             self._decoder = None
             self._reformatter = None
             self._crop_reformatter = None
+            self._finish_rgb_frame = None
             self._in_reformatter = None
             elapsed = time.perf_counter() - started
             log.info(
@@ -1425,6 +1440,19 @@ class Pipeline:
             cpu.pts = frame.pts
             cpu.time_base = frame.time_base
             frame = cpu
+        if epoch < self._epoch:
+            return
+        if self.upscaler is not None:
+            # Convert to RGB on the decode thread so swscale runs in parallel
+            # with GPU inference instead of idling the worker between frames.
+            t_rgb = time.perf_counter()
+            rgb_frame = self._source_color.to_rgb(self._in_reformatter, frame, self._rgb_format)
+            rgb = rgb_frame.to_ndarray(format=self._rgb_format)
+            self.stats.add_stage_time("rgb", (time.perf_counter() - t_rgb) * 1000)
+            self._safe_put(self._q_dec, _Frame(
+                epoch=epoch, pts=frame.pts, rgb=rgb, hdr=dynamic, static_hdr=static,
+            ))
+            return
         self._safe_put(self._q_dec, _Frame(
             epoch=epoch, pts=frame.pts, frame=frame, hdr=dynamic, static_hdr=static,
         ))
@@ -1441,17 +1469,46 @@ class Pipeline:
                 self._safe_put(self._q_up, item)
                 continue
             if item.epoch < self._epoch:
+                item.release()
                 continue
             if self.upscaler is not None:
                 t0 = time.perf_counter()
-                # Cached swscale context; frame.to_ndarray would rebuild one
-                # per frame (ruinous for 10-bit sources).
-                frame = self._source_color.to_rgb(self._in_reformatter, item.frame, self._rgb_format)
-                rgb = frame.to_ndarray(format=self._rgb_format)
-                item.rgb = self.upscaler._infer_with_fallback(rgb)
+                src_rgb = item.rgb
+                item.rgb = None
                 item.frame = None
+                if hasattr(self.upscaler, "infer_leased"):
+                    try:
+                        item.rgb, item.release_rgb = self.upscaler.infer_leased(src_rgb)
+                    except RuntimeError:
+                        if self._closed.is_set():
+                            return
+                        raise
+                else:
+                    item.rgb = self.upscaler._infer_with_fallback(src_rgb)
                 self.stats.add_stage_time("infer", (time.perf_counter() - t0) * 1000)
-            self._safe_put(self._q_up, item)
+            if not self._safe_put(self._q_up, item):
+                item.release()
+
+    def _rgb_to_video_frame(self, rgb: np.ndarray) -> av.VideoFrame:
+        """Pack an HWC uint8/uint16 RGB array into an ``av.VideoFrame`` without
+        holding the GIL across a 50+ MB copy or page-faulting a fresh 4K buffer
+        every frame. Only reuses the scratch frame when ``to_output`` will
+        immediately convert it into a separate encoder frame."""
+        oh, ow = rgb.shape[:2]
+        will_reformat = (ow, oh, self._rgb_format) != (self.out_w, self.out_h, self._enc_pix_fmt)
+        if will_reformat:
+            frame = self._finish_rgb_frame
+            if frame is None or (frame.width, frame.height, frame.format.name) != (ow, oh, self._rgb_format):
+                frame = av.VideoFrame(ow, oh, self._rgb_format)
+                self._finish_rgb_frame = frame
+        else:
+            frame = av.VideoFrame(ow, oh, self._rgb_format)
+        plane = frame.planes[0]
+        row_bytes = ow * 3 * rgb.dtype.itemsize
+        src_u8 = np.ascontiguousarray(rgb).view(np.uint8).reshape(oh, row_bytes)
+        dst_u8 = np.ndarray((oh, plane.line_size), dtype=np.uint8, buffer=plane)
+        np.copyto(dst_u8[:, :row_bytes], src_u8)
+        return frame
 
     # Stage 3: upscaled frames -> fit -> encode -> downlink packets
 
@@ -1479,6 +1536,8 @@ class Pipeline:
                 self._open_mux()  # ready in case another epoch follows
                 continue
             if item.epoch < self._epoch:
+                if isinstance(item, _Frame):
+                    item.release()
                 continue
             if isinstance(item, _AuxPacket):
                 stream = self._aux_streams.get(item.info.stream_index)
@@ -1497,25 +1556,32 @@ class Pipeline:
                 continue
 
             t0 = time.perf_counter()
-            if item.rgb is not None:
-                rgb = item.rgb
-            elif self._crop_box is not None:
-                # Inferred frames are already RGB. Passthrough+cover needs one
-                # conversion before the array crop; keep its swscale context
-                # separate from the final scale/format conversion.
-                crop_source = self._source_color.to_rgb(
-                    self._crop_reformatter, item.frame, self._rgb_format,
-                )
-                rgb = crop_source.to_ndarray(format=self._rgb_format)
-            else:
-                rgb = None
-            if rgb is not None:
-                if self._crop_box is not None:
-                    x, y, crop_w, crop_h = self._crop_box
-                    rgb = rgb[y:y + crop_h, x:x + crop_w]
-                out = av.VideoFrame.from_ndarray(rgb, format=self._rgb_format)
-            else:
-                out = item.frame
+            try:
+                if item.rgb is not None:
+                    rgb = item.rgb
+                elif self._crop_box is not None:
+                    # Inferred frames are already RGB. Passthrough+cover needs one
+                    # conversion before the array crop; keep its swscale context
+                    # separate from the final scale/format conversion.
+                    crop_source = self._source_color.to_rgb(
+                        self._crop_reformatter, item.frame, self._rgb_format,
+                    )
+                    rgb = crop_source.to_ndarray(format=self._rgb_format)
+                else:
+                    rgb = None
+                if rgb is not None:
+                    if self._crop_box is not None:
+                        x, y, crop_w, crop_h = self._crop_box
+                        rgb = rgb[y:y + crop_h, x:x + crop_w]
+                    out = self._rgb_to_video_frame(rgb)
+                    # _rgb_to_video_frame copied into libav's buffer; release any leased
+                    # shm_out slot before swscale and encode so the worker can reuse it.
+                    del rgb
+                    item.release()
+                else:
+                    out = item.frame
+            finally:
+                item.release()
             if (out.width, out.height, out.format.name) != (self.out_w, self.out_h, self._enc_pix_fmt):
                 # Single swscale pass: scale + pixel format together.
                 out = self._source_color.to_output(

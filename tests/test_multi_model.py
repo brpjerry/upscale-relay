@@ -388,3 +388,47 @@ def test_cli_run_executes_multi_preset_and_skips_when_exceeding_max_height(tmp_p
     assert main(["run", str(src), str(out_single_skip), "--model", str(m_capped), "--ep", "cpu", "--hwaccel", "none", "--preset", "ultrafast"]) == 0
     with av.open(str(out_single_skip)) as c:
         assert (c.streams.video[0].width, c.streams.video[0].height) == (64, 48)
+
+
+# Bugs caught: 0, False positives: 1
+@pytest.mark.parametrize("io_bits", [8, 16])
+def test_infer_into_matches_infer_array_and_checks_buffer_size(tmp_path, io_bits):
+    pytest.importorskip("onnx")
+    try:
+        from upscale_cli.infer import ChainedUpscaler, OnnxUpscaler
+    except ImportError:
+        pytest.skip("onnxruntime not installed")
+
+    m1 = _make_channel_scale_1x_onnx(tmp_path / "1x_shift.onnx", (0.8, 0.9, 1.0))
+    m2 = _make_nearest_2x_onnx(tmp_path / "2x_up.onnx")
+    preset = tmp_path / "chain2x.multi.json"
+    preset.write_text(json.dumps({
+        "stages": [
+            {"model": m1.name, "channels": "chroma"},
+            {"model": m2.name},
+        ],
+    }), encoding="utf-8")
+
+    rng = np.random.default_rng(19)
+    img8 = rng.integers(30, 220, size=(16, 20, 3), dtype=np.uint8)
+    img = (img8.astype(np.uint16) * 257) if io_bits == 16 else img8
+    dtype = np.dtype("<u2") if io_bits == 16 else np.dtype(np.uint8)
+
+    single = OnnxUpscaler(str(m2), ep="cpu", io_bits=io_bits)
+    expected_single = single.infer_array(img)
+    buf = bytearray(expected_single.nbytes)
+    oh, ow = single.infer_into(img, memoryview(buf))
+    assert (oh, ow) == expected_single.shape[:2]
+    assert np.array_equal(np.frombuffer(buf, dtype=dtype).reshape(oh, ow, 3), expected_single)
+    with pytest.raises(ValueError, match="exceeds"):
+        single.infer_into(img, memoryview(bytearray(expected_single.nbytes - 1)))
+
+    stages = resolve_stages(preset, 20, 16)
+    chain = ChainedUpscaler(stages, ep="cpu", io_bits=io_bits)
+    expected_chain = chain.infer_array(img)
+    buf2 = bytearray(expected_chain.nbytes)
+    oh2, ow2 = chain.infer_into(img, memoryview(buf2))
+    assert (oh2, ow2) == expected_chain.shape[:2]
+    assert np.array_equal(np.frombuffer(buf2, dtype=dtype).reshape(oh2, ow2, 3), expected_chain)
+    with pytest.raises(ValueError, match="exceeds"):
+        chain.infer_into(img, memoryview(bytearray(expected_chain.nbytes - 1)))

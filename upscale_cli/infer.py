@@ -216,6 +216,10 @@ def resolve_providers(ep: str = "auto", trt_cache: Path | None = None) -> list:
     return [entry(name) for _, name in _EP_ORDER if name in available]
 
 
+def _is_cuda_ep(provider: str | None) -> bool:
+    return provider in ("TensorrtExecutionProvider", "CUDAExecutionProvider")
+
+
 def _free_vram_mb() -> int | None:
     """Best-effort free-VRAM query (NVIDIA only); None if unknown."""
     import subprocess
@@ -322,6 +326,7 @@ class OnnxUpscaler:
         self.fp16 = inp.type == "tensor(float16)"
         self._dtype = np.float16 if self.fp16 else np.float32
         self.scale_factor = self.manifest.scale_factor  # may be None until first frame
+        self._iobinding = None
 
         io = f"{'rgb48' if io_bits == 16 else 'uint8'}-wrapped" if self.uint8_io else (
             "fp16" if self.fp16 else "fp32")
@@ -472,6 +477,70 @@ class OnnxUpscaler:
                 last_err = err
         raise RuntimeError(f"out of memory even at tile size {self._TILE_LADDER[-1]}") from last_err
 
+    def _can_iobind_gpu(self, h: int, w: int) -> bool:
+        if not self.uint8_io or not _is_cuda_ep(self.active_provider) or self.scale_factor is None:
+            return False
+        if self.tile_size is not None:
+            return False
+        max_hw = getattr(self, "_profile_max_hw", None)
+        if max_hw is not None and (h > max_hw[0] or w > max_hw[1]):
+            return False
+        return True
+
+    def _wrap_input_array(self, rgb: np.ndarray) -> np.ndarray:
+        if self.io_bits == 16:
+            h, w = rgb.shape[:2]
+            return np.ascontiguousarray(rgb, dtype="<u2").view(np.uint8).reshape(1, h, w, 3, 2)
+        return np.ascontiguousarray(rgb)[None]
+
+    def infer_into(self, rgb: np.ndarray, out_buf: memoryview | bytearray) -> tuple[int, int]:
+        """Run inference and write HWC RGB output directly into ``out_buf``.
+
+        On CUDA/TensorRT with wrapped uint8/rgb48 graphs and whole-frame
+        execution, binds ORT's output straight onto ``out_buf`` to eliminate
+        the intermediate host allocation and copy. Falls back to the standard
+        path for tiled, unwrapped, or non-CUDA execution.
+        """
+        h, w = rgb.shape[:2]
+        sample = np.dtype("<u2") if self.io_bits == 16 else np.dtype(np.uint8)
+        if self._can_iobind_gpu(h, w):
+            s = self.scale_factor
+            oh, ow = h * s, w * s
+            need = oh * ow * 3 * sample.itemsize
+            if need > len(out_buf):
+                raise ValueError(
+                    f"upscaled frame {ow}x{oh} ({need} bytes) exceeds "
+                    f"output buffer ({len(out_buf)} bytes)"
+                )
+            out_shape = (1, oh, ow, 3, 2) if self.io_bits == 16 else (1, oh, ow, 3)
+            out_view = np.ndarray(out_shape, dtype=np.uint8, buffer=out_buf)
+            inp = self._wrap_input_array(rgb)
+            if self._iobinding is None:
+                self._iobinding = self.session.io_binding()
+            binding = self._iobinding
+            binding.bind_cpu_input(self.input_name, inp)
+            binding.bind_ortvalue_output(
+                self.output_name, ort.OrtValue.ortvalue_from_numpy(out_view),
+            )
+            try:
+                self.session.run_with_iobinding(binding)
+                binding.synchronize_outputs()
+            finally:
+                binding.clear_binding_inputs()
+                binding.clear_binding_outputs()
+            return oh, ow
+
+        out = self._infer_with_fallback(rgb)
+        oh, ow = out.shape[:2]
+        if out.nbytes > len(out_buf):
+            raise ValueError(
+                f"upscaled frame {ow}x{oh} ({out.nbytes} bytes) exceeds "
+                f"output buffer ({len(out_buf)} bytes)"
+            )
+        dst = np.ndarray((oh, ow, 3), dtype=sample, buffer=out_buf)
+        np.copyto(dst, out)
+        return oh, ow
+
     # -- FrameStage API ------------------------------------------------------
 
     def process(self, frame: av.VideoFrame) -> Iterable[av.VideoFrame]:
@@ -525,8 +594,92 @@ class ChainedUpscaler:
             self.active_provider = "CPUExecutionProvider"
         else:
             self.active_provider = providers[0]
+        self._gpu_chain_hw: tuple[int, int] | None = None
+        self._gpu_chain_bufs: list = []
+        self._gpu_chain_bindings: list = []
+
+    def _can_gpu_chain(self, h: int, w: int) -> bool:
+        if len(self.upscalers) < 2:
+            return False
+        cur_h, cur_w = h, w
+        for up in self.upscalers:
+            if not up._can_iobind_gpu(cur_h, cur_w):
+                return False
+            cur_h *= up.scale_factor
+            cur_w *= up.scale_factor
+        return True
+
+    def _ensure_gpu_chain(self, h: int, w: int) -> tuple[list, int, int]:
+        if self._gpu_chain_hw != (h, w):
+            bufs = []
+            bindings = [up.session.io_binding() for up in self.upscalers]
+            cur_h, cur_w = h, w
+            for idx in range(len(self.upscalers) - 1):
+                up = self.upscalers[idx]
+                cur_h *= up.scale_factor
+                cur_w *= up.scale_factor
+                shape = (1, cur_h, cur_w, 3, 2) if self.io_bits == 16 else (1, cur_h, cur_w, 3)
+                gpu_buf = ort.OrtValue.ortvalue_from_shape_and_type(shape, np.uint8, "cuda", 0)
+                bufs.append(gpu_buf)
+                bindings[idx].bind_ortvalue_output(up.output_name, gpu_buf)
+                bindings[idx + 1].bind_ortvalue_input(self.upscalers[idx + 1].input_name, gpu_buf)
+            self._gpu_chain_hw = (h, w)
+            self._gpu_chain_bufs = bufs
+            self._gpu_chain_bindings = bindings
+        oh = h * self.scale_factor
+        ow = w * self.scale_factor
+        return self._gpu_chain_bindings, oh, ow
+
+    def _run_gpu_chain_into(self, rgb: np.ndarray, out_buf: memoryview | bytearray) -> tuple[int, int]:
+        h, w = rgb.shape[:2]
+        sample = np.dtype("<u2") if self.io_bits == 16 else np.dtype(np.uint8)
+        bindings, oh, ow = self._ensure_gpu_chain(h, w)
+        need = oh * ow * 3 * sample.itemsize
+        if need > len(out_buf):
+            raise ValueError(
+                f"upscaled frame {ow}x{oh} ({need} bytes) exceeds "
+                f"output buffer ({len(out_buf)} bytes)"
+            )
+        out_shape = (1, oh, ow, 3, 2) if self.io_bits == 16 else (1, oh, ow, 3)
+        out_view = np.ndarray(out_shape, dtype=np.uint8, buffer=out_buf)
+        inp = self.upscalers[0]._wrap_input_array(rgb)
+        bindings[0].bind_cpu_input(self.upscalers[0].input_name, inp)
+        bindings[-1].bind_ortvalue_output(
+            self.upscalers[-1].output_name, ort.OrtValue.ortvalue_from_numpy(out_view),
+        )
+        try:
+            for up, binding in zip(self.upscalers, bindings):
+                up.session.run_with_iobinding(binding)
+            bindings[-1].synchronize_outputs()
+        finally:
+            bindings[0].clear_binding_inputs()
+            bindings[-1].clear_binding_outputs()
+        return oh, ow
+
+    def infer_into(self, rgb: np.ndarray, out_buf: memoryview | bytearray) -> tuple[int, int]:
+        h, w = rgb.shape[:2]
+        if self._can_gpu_chain(h, w):
+            return self._run_gpu_chain_into(rgb, out_buf)
+        sample = np.dtype("<u2") if self.io_bits == 16 else np.dtype(np.uint8)
+        out = self._infer_with_fallback(rgb)
+        oh, ow = out.shape[:2]
+        if out.nbytes > len(out_buf):
+            raise ValueError(
+                f"upscaled frame {ow}x{oh} ({out.nbytes} bytes) exceeds "
+                f"output buffer ({len(out_buf)} bytes)"
+            )
+        dst = np.ndarray((oh, ow, 3), dtype=sample, buffer=out_buf)
+        np.copyto(dst, out)
+        return oh, ow
 
     def _infer_with_fallback(self, rgb: np.ndarray) -> np.ndarray:
+        h, w = rgb.shape[:2]
+        if self._can_gpu_chain(h, w):
+            sample = np.dtype("<u2") if self.io_bits == 16 else np.dtype(np.uint8)
+            oh, ow = h * self.scale_factor, w * self.scale_factor
+            out = np.empty((oh, ow, 3), dtype=sample)
+            self._run_gpu_chain_into(rgb, memoryview(out).cast("B"))
+            return out
         cur = rgb
         for up in self.upscalers:
             cur = up._infer_with_fallback(cur)

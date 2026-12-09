@@ -32,6 +32,7 @@ from typing import Callable, Sequence
 import numpy as np
 
 _HDR = struct.Struct("<II")
+_SLOT_REQ_HDR = struct.Struct("<III")
 FROZEN_WORKER_ARG = "--upscale-infer-worker"
 _NVIDIA_PROVIDERS = {
     "TensorrtExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider",
@@ -130,7 +131,10 @@ def worker_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--shm-in", required=True)
     parser.add_argument("--shm-out", required=True)
     parser.add_argument("--io-bits", type=int, choices=(8, 16), default=8)
+    parser.add_argument("--out-slots", type=int, default=1)
     args = parser.parse_args(argv)
+    if args.out_slots < 1:
+        parser.error("--out-slots must be >= 1")
     if not args.model and not args.stages_json:
         parser.error("either --model or --stages-json is required")
 
@@ -184,24 +188,29 @@ def worker_main(argv: list[str] | None = None) -> int:
     )
     stdout.flush()
 
+    req_hdr = _SLOT_REQ_HDR if args.out_slots > 1 else _HDR
+    slot_bytes = len(shm_out.buf) // args.out_slots
     try:
         while True:
-            hdr = stdin.read(_HDR.size)
-            if len(hdr) < _HDR.size:
+            hdr = stdin.read(req_hdr.size)
+            if len(hdr) < req_hdr.size:
                 return 0
-            h, w = _HDR.unpack(hdr)
+            if args.out_slots > 1:
+                h, w, slot = _SLOT_REQ_HDR.unpack(hdr)
+            else:
+                h, w = _HDR.unpack(hdr)
+                slot = 0
             if h == 0:
                 return 0
+            if slot >= args.out_slots:
+                raise ValueError(f"invalid output slot {slot} for out_slots={args.out_slots}")
             rgb = np.ndarray((h, w, 3), dtype=sample, buffer=shm_in.buf)
-            out = up._infer_with_fallback(rgb)
-            oh, ow = out.shape[:2]
-            if out.nbytes > len(shm_out.buf):
-                raise ValueError(
-                    f"upscaled frame {ow}x{oh} ({out.nbytes} bytes) exceeds "
-                    f"worker output buffer ({len(shm_out.buf)} bytes)"
-                )
-            dst = np.ndarray((oh, ow, 3), dtype=sample, buffer=shm_out.buf)
-            np.copyto(dst, out)  # single copy, no intermediate bytes object
+            slot_buf = shm_out.buf[slot * slot_bytes : (slot + 1) * slot_bytes]
+            try:
+                oh, ow = up.infer_into(rgb, slot_buf)
+            finally:
+                del slot_buf
+                del rgb
             stdout.write(_HDR.pack(oh, ow))
             stdout.flush()
     finally:
@@ -250,23 +259,30 @@ class SubprocessUpscaler:
     io_bits = 8
     _sample = np.dtype(np.uint8)
     _stages: tuple = ()
+    _out_slots = 1
+    _slot_bytes = 0
 
     def __init__(self, model_path: str | None = None, ep: str = "tensorrt",
                  tile_size: int | str | None = None, *,
                  max_input_hw: tuple[int, int] | None = None,
                  accept_provider: Callable[[str | None], None] | None = None,
                  io_bits: int = 8,
-                 stages: Sequence | None = None):
+                 stages: Sequence | None = None,
+                 out_slots: int = 1):
         """``max_input_hw`` is the largest frame the caller will send, when it
         can exceed the default 2560x1440 capacity.  ``accept_provider`` sees
         the provider of every worker generation, the initial one and each
         crash replacement, and raises to refuse it.  ``io_bits`` 16 exchanges
         rgb48le (uint16) frames, as ``OnnxUpscaler`` does.  ``stages`` passes
-        pre-resolved ``ResolvedStage`` entries for single or multi-model runs."""
+        pre-resolved ``ResolvedStage`` entries for single or multi-model runs.
+        ``out_slots`` > 1 turns ``shm_out`` into a ring buffer so callers using
+        ``infer_leased`` avoid copying each upscaled frame out of shared memory."""
         from upscale_cli.manifest import combined_scale_factor, load_model_spec
 
         if io_bits not in (8, 16):
             raise ValueError("io_bits must be 8 or 16")
+        if out_slots < 1:
+            raise ValueError("out_slots must be >= 1")
         if stages is not None:
             if not stages:
                 raise ValueError("stages must be non-empty")
@@ -286,26 +302,38 @@ class SubprocessUpscaler:
         self.ep = ep
         self.tile_size = tile_size
         self.io_bits = io_bits
+        self._out_slots = out_slots
         self._sample = np.dtype("<u2") if io_bits == 16 else np.dtype(np.uint8)
         self._accept_provider = accept_provider
         self.scale_factor = combined_scale_factor(self._stages)
-        self._max_in = _MAX_IN
-        in_bytes = _MAX_IN_BYTES
-        if max_input_hw is not None and (
-            max_input_hw[0] > _MAX_IN[0] or max_input_hw[1] > _MAX_IN[1]
-        ):
-            self._max_in = (max(_MAX_IN[0], max_input_hw[0]), max(_MAX_IN[1], max_input_hw[1]))
+        if out_slots > 1 and max_input_hw is not None:
+            self._max_in = (int(max_input_hw[0]), int(max_input_hw[1]))
             in_bytes = self._max_in[0] * self._max_in[1] * 3
-        if max_input_hw is not None:
-            out_bytes = max(
-                _MAX_OUT_BYTES,
-                max_input_hw[0] * max_input_hw[1] * 3 * self.scale_factor * self.scale_factor,
-            )
+            slot_bytes = in_bytes * self.scale_factor * self.scale_factor
         else:
-            out_bytes = max(_MAX_OUT_BYTES, in_bytes * self.scale_factor * self.scale_factor)
+            self._max_in = _MAX_IN
+            in_bytes = _MAX_IN_BYTES
+            if max_input_hw is not None and (
+                max_input_hw[0] > _MAX_IN[0] or max_input_hw[1] > _MAX_IN[1]
+            ):
+                self._max_in = (max(_MAX_IN[0], max_input_hw[0]), max(_MAX_IN[1], max_input_hw[1]))
+                in_bytes = self._max_in[0] * self._max_in[1] * 3
+            if max_input_hw is not None:
+                slot_bytes = max(
+                    _MAX_OUT_BYTES,
+                    max_input_hw[0] * max_input_hw[1] * 3 * self.scale_factor * self.scale_factor,
+                )
+            else:
+                slot_bytes = max(_MAX_OUT_BYTES, in_bytes * self.scale_factor * self.scale_factor)
         in_bytes *= self._sample.itemsize
-        out_bytes *= self._sample.itemsize
+        slot_bytes *= self._sample.itemsize
+        self._slot_bytes = slot_bytes
+        out_bytes = slot_bytes * out_slots
         self._lock = threading.Lock()
+        self._cancelled = threading.Event()
+        self._free_slots: queue.Queue[int] = queue.Queue()
+        for slot in range(out_slots):
+            self._free_slots.put_nowait(slot)
         self._shm_in: shared_memory.SharedMemory | None = None
         self._shm_out: shared_memory.SharedMemory | None = None
         self._proc: subprocess.Popen | None = None
@@ -363,6 +391,8 @@ class SubprocessUpscaler:
             )
         if self.io_bits != 8:
             command += ["--io-bits", str(self.io_bits)]
+        if self._out_slots > 1:
+            command += ["--out-slots", str(self._out_slots)]
         self._proc = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=sys.stderr,
         )
@@ -438,12 +468,18 @@ class SubprocessUpscaler:
         self._proc = None
         self._reader = None
 
-    def _roundtrip(self, rgb: np.ndarray, timeout: float) -> np.ndarray | None:
+    def _pack_request(self, h: int, w: int, slot: int = 0) -> bytes:
+        if self._out_slots > 1:
+            return _SLOT_REQ_HDR.pack(h, w, slot)
+        return _HDR.pack(h, w)
+
+    def _roundtrip(self, rgb: np.ndarray, timeout: float, *,
+                   slot: int = 0, copy: bool = True) -> np.ndarray | None:
         h, w = rgb.shape[:2]
         dst = np.ndarray((h, w, 3), dtype=self._sample, buffer=self._shm_in.buf)
         np.copyto(dst, rgb)  # handles non-contiguous input, no bytes object
         try:
-            self._proc.stdin.write(_HDR.pack(h, w))
+            self._proc.stdin.write(self._pack_request(h, w, slot))
             self._proc.stdin.flush()
         except OSError:
             return None
@@ -451,13 +487,13 @@ class SubprocessUpscaler:
         if reply is None:
             return None
         oh, ow = _HDR.unpack(reply)
-        out = np.ndarray((oh, ow, 3), dtype=self._sample,
-                         buffer=self._shm_out.buf[: oh * ow * 3 * self._sample.itemsize]).copy()
-        return out
+        offset = slot * self._slot_bytes
+        nbytes = oh * ow * 3 * self._sample.itemsize
+        view = np.ndarray((oh, ow, 3), dtype=self._sample,
+                          buffer=self._shm_out.buf[offset : offset + nbytes])
+        return view.copy() if copy else view
 
-    # -- OnnxUpscaler-compatible surface --------------------------------------
-
-    def _infer_with_fallback(self, rgb: np.ndarray) -> np.ndarray:
+    def _infer_slot(self, rgb: np.ndarray, *, slot: int, copy: bool) -> np.ndarray:
         h, w = rgb.shape[:2]
         if h > self._max_in[0] or w > self._max_in[1]:
             raise ValueError(
@@ -465,26 +501,72 @@ class SubprocessUpscaler:
             )
         with self._lock:
             timeout = self.FRAME_TIMEOUT if self._first_frame_done else self.FIRST_FRAME_TIMEOUT
-            out = self._roundtrip(rgb, timeout)
+            out = self._roundtrip(rgb, timeout, slot=slot, copy=copy)
             if out is None:
                 # Worker died (the contained TRT crash): restart once, retry.
                 print("inference worker died; restarting", file=sys.stderr, flush=True)
                 self._kill()
                 self._start_worker()
-                out = self._roundtrip(rgb, self.FIRST_FRAME_TIMEOUT)
+                out = self._roundtrip(rgb, self.FIRST_FRAME_TIMEOUT, slot=slot, copy=copy)
                 if out is None:
                     self._kill()
                     raise RuntimeError("inference worker crashed twice on one frame")
             self._first_frame_done = True
             return out
 
+    # -- OnnxUpscaler-compatible surface --------------------------------------
+
+    def _infer_with_fallback(self, rgb: np.ndarray) -> np.ndarray:
+        if self._out_slots > 1:
+            slot = self._acquire_slot()
+            try:
+                return self._infer_slot(rgb, slot=slot, copy=True)
+            finally:
+                self._free_slots.put_nowait(slot)
+        return self._infer_slot(rgb, slot=0, copy=True)
+
     infer_array = _infer_with_fallback
 
+    def _acquire_slot(self) -> int:
+        while not self._cancelled.is_set():
+            try:
+                return self._free_slots.get(timeout=0.1)
+            except queue.Empty:
+                continue
+        raise RuntimeError("inference worker closed")
+
+    def infer_leased(self, rgb: np.ndarray) -> tuple[np.ndarray, Callable[[], None]]:
+        """Run inference and return a zero-copy view of ``shm_out`` plus an
+        idempotent release callback. Callers must drop every reference to the
+        returned array and call the release callback before ``close()``."""
+        if self._out_slots <= 1:
+            return self._infer_with_fallback(rgb), (lambda: None)
+        slot = self._acquire_slot()
+        try:
+            view = self._infer_slot(rgb, slot=slot, copy=False)
+        except BaseException:
+            self._free_slots.put_nowait(slot)
+            raise
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            if not released:
+                released = True
+                self._free_slots.put_nowait(slot)
+
+        return view, release
+
+    def cancel_leases(self) -> None:
+        """Unblock any caller waiting for a free output ring slot during shutdown."""
+        self._cancelled.set()
+
     def close(self) -> None:
+        self._cancelled.set()
         with self._lock:
             if self._proc is not None:
                 try:
-                    self._proc.stdin.write(_HDR.pack(0, 0))
+                    self._proc.stdin.write(self._pack_request(0, 0, 0))
                     self._proc.stdin.flush()
                     self._reap_worker()
                 except Exception:
