@@ -515,7 +515,7 @@ class Pipeline:
                 if not active_stages:
                     self.model_skipped_by_bounds = True
                     log.info(
-                        "model %s skipped for %dx%d (exceeds max_height); running passthrough",
+                        "model %s skipped for %dx%d (exceeds max_height/max_width bounds); running passthrough",
                         Path(model_path).name, video.width, video.height,
                     )
                 else:

@@ -96,7 +96,7 @@ def test_pipeline_auto_passthrough_when_single_model_exceeds_max_height(tmp_path
     w, h = dims
     cfg = VideoConfig(codec="h264", extradata=None, width=w, height=h, time_base=Fraction(1, 1000))
     p = Pipeline(
-        cfg, str(model), "hevc-qp18", (w, h),
+        cfg, str(model), "lossless-ffv1", (w, h),
         emit=lambda pkt: None, on_error=lambda msg: None, ep="cpu",
     )
     try:
@@ -131,7 +131,7 @@ def test_pipeline_filters_multi_model_stages_by_resolution(tmp_path):
     # 64x48 -> all 3 stages active (4x -> 256x192)
     cfg_sd = VideoConfig(codec="h264", extradata=None, width=64, height=48, time_base=Fraction(1, 1000))
     p_sd = Pipeline(
-        cfg_sd, str(preset), "hevc-qp18", (256, 192),
+        cfg_sd, str(preset), "lossless-ffv1", (256, 192),
         emit=lambda pkt: None, on_error=lambda msg: None, ep="cpu",
     )
     try:
@@ -144,7 +144,7 @@ def test_pipeline_filters_multi_model_stages_by_resolution(tmp_path):
     # 128x96 -> skips 2x_sd (> 60), runs 1x_clean + 2x_hd (2x -> 256x192)
     cfg_hd = VideoConfig(codec="h264", extradata=None, width=128, height=96, time_base=Fraction(1, 1000))
     p_hd = Pipeline(
-        cfg_hd, str(preset), "hevc-qp18", (256, 192),
+        cfg_hd, str(preset), "lossless-ffv1", (256, 192),
         emit=lambda pkt: None, on_error=lambda msg: None, ep="cpu",
     )
     try:
@@ -157,7 +157,7 @@ def test_pipeline_filters_multi_model_stages_by_resolution(tmp_path):
     # 320x240 -> exceeds top-level max_height 200 -> passthrough
     cfg_hi = VideoConfig(codec="h264", extradata=None, width=320, height=240, time_base=Fraction(1, 1000))
     p_hi = Pipeline(
-        cfg_hi, str(preset), "hevc-qp18", (320, 240),
+        cfg_hi, str(preset), "lossless-ffv1", (320, 240),
         emit=lambda pkt: None, on_error=lambda msg: None, ep="cpu",
     )
     try:
@@ -203,7 +203,7 @@ def test_server_advertises_and_streams_multi_preset(tmp_path):
                 "name": "AnimeChain", "scale_factor": 4, "multi": True,
             }
             opened = await client.open_session(SessionConfig(
-                path=str(clip), model="AnimeChain", quality_tier="hevc-qp18",
+                path=str(clip), model="AnimeChain", quality_tier="lossless-ffv1",
                 display_w=256, display_h=192, resume=False,
             ))
             assert (opened.downlink_width, opened.downlink_height) == (256, 192)
@@ -214,6 +214,46 @@ def test_server_advertises_and_streams_multi_preset(tmp_path):
             sess_pipe = status["sessions"][0]["pipeline"]
             assert sess_pipe["active_stages"] == ["1x_clean (chroma)", "2x_sd", "2x_hd"]
             assert sess_pipe["model_skipped_by_bounds"] is False
+        finally:
+            await client.close()
+            await server.stop()
+
+    asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 1
+def test_server_session_reports_passthrough_when_all_stages_skipped(tmp_path):
+    from upscale_cli.sample import make_sample
+
+    # No ONNX Runtime needed when max_height skips every stage.
+    m1 = tmp_path / "2x_capped.onnx"
+    m1.touch()
+    (tmp_path / "2x_capped.json").write_text(json.dumps({
+        "scale_factor": 2,
+        "max_height": 32,
+    }), encoding="utf-8")
+
+    clip = tmp_path / "clip.mkv"
+    make_sample(str(clip), frames=4, width=64, height=48, fps=24)
+
+    async def scenario():
+        server = RelayServer(str(tmp_path), free_port_pair(), ep="cpu")
+        await server.start()
+        client = RelayClient("127.0.0.1", server.port)
+        try:
+            await client.connect()
+            opened = await client.open_session(SessionConfig(
+                path=str(clip), model="2x_capped", quality_tier="lossless-ffv1",
+                display_w=64, display_h=48, resume=False,
+            ))
+            assert (opened.downlink_width, opened.downlink_height) == (64, 48)
+            async with aiohttp.ClientSession() as http:
+                async with http.get(f"http://127.0.0.1:{server.port}/status") as resp:
+                    status = await resp.json()
+            sess_pipe = status["sessions"][0]["pipeline"]
+            assert sess_pipe["active_stages"] == []
+            assert sess_pipe["model_skipped_by_bounds"] is True
+            assert sess_pipe["provider"] is None
         finally:
             await client.close()
             await server.stop()

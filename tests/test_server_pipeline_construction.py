@@ -1,4 +1,5 @@
 from fractions import Fraction
+import json
 import sys
 from types import SimpleNamespace
 
@@ -7,6 +8,11 @@ import pytest
 from relay_server.pipeline import Pipeline, VideoConfig
 import relay_server.pipeline as pipeline_mod
 import upscale_cli.infer_worker as worker_mod
+
+
+@pytest.fixture(autouse=True)
+def _isolated_cwd(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
 
 
 class _Owner:
@@ -201,5 +207,55 @@ def test_tensorrt_pipeline_checks_the_provider_of_every_worker_generation(monkey
         accept("TensorrtExecutionProvider")
         with pytest.raises(RuntimeError, match="needs GPU inference"):
             accept("CPUExecutionProvider")
+    finally:
+        pipeline.close()
+
+
+# Bugs caught: 0, False positives: 0
+def test_tensorrt_pipeline_passes_filtered_multi_stages_to_subprocess_upscaler(monkeypatch, tmp_path):
+    seen = {}
+
+    class _StageOwner(_Owner):
+        def __init__(self, stages):
+            super().__init__()
+            self.scale_factor = 1
+            for stage in stages:
+                self.scale_factor *= stage.manifest.scale_factor
+
+    def upscaler(*_args, **kwargs):
+        seen.update(kwargs)
+        return _StageOwner(kwargs["stages"])
+
+    m0 = tmp_path / "1x_clean.onnx"
+    m1 = tmp_path / "2x_sd.onnx"
+    m2 = tmp_path / "2x_hd.onnx"
+    for p in (m0, m1, m2):
+        p.touch()
+    preset = tmp_path / "Adaptive.multi.json"
+    preset.write_text(json.dumps({
+        "max_height": 200,
+        "stages": [
+            {"model": m0.name, "max_height": 150, "channels": "chroma"},
+            {"model": m1.name, "max_height": 60},
+            {"model": m2.name, "max_height": 200},
+        ],
+    }), encoding="utf-8")
+
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(
+        get_available_providers=lambda: ["TensorrtExecutionProvider"],
+    ))
+    monkeypatch.setattr(worker_mod, "SubprocessUpscaler", upscaler)
+    pipeline = Pipeline(
+        VideoConfig("h264", None, 128, 96, Fraction(1, 1000)), str(preset),
+        "lossless-ffv1", (256, 192), lambda _: None, lambda _: None, ep="auto",
+    )
+    try:
+        stages = seen["stages"]
+        assert [s.model_path.name for s in stages] == ["1x_clean.onnx", "2x_hd.onnx"]
+        assert [s.channels for s in stages] == ["chroma", "rgb"]
+        assert seen["max_input_hw"] == (96, 128)
+        assert pipeline.upscaler.scale_factor == 2
+        assert pipeline.active_stage_names == ["1x_clean (chroma)", "2x_hd"]
+        assert (pipeline.out_w, pipeline.out_h) == (256, 192)
     finally:
         pipeline.close()
