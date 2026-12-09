@@ -128,7 +128,6 @@ def test_logo_renders_flat_oled_palette_at_tray_and_app_sizes(app):
         ARROW_COLOR,
         BG_COLOR,
         FRAME_COLOR,
-        ICON_SIZES,
         TILE_COLOR,
         paint_logo,
     )
@@ -150,7 +149,6 @@ def test_logo_renders_flat_oled_palette_at_tray_and_app_sizes(app):
         assert TILE_COLOR in colors
         if size >= 24:
             assert ARROW_COLOR in colors
-    assert set(ICON_SIZES) >= {16, 24, 32, 48, 64, 128, 256}
 
 
 # Bugs caught: 0, False positives: 0
@@ -179,13 +177,21 @@ def test_checked_in_icon_assets_match_logo_module(app):
 
 # Bugs caught: 0, False positives: 0
 def test_sidebar_logo_widget_paints_cleanly(app):
+    from PySide6.QtGui import QImage
+    from desktop_client.logo import BG_COLOR, FRAME_COLOR, TILE_COLOR
     from desktop_client.widgets import Logo
 
     widget = Logo()
     try:
-        pixmap = widget.grab()
-        assert not pixmap.isNull()
-        assert pixmap.width() >= 28 and pixmap.height() >= 28
+        image = widget.grab().toImage().convertToFormat(QImage.Format_ARGB32)
+        assert image.width() >= 28 and image.height() >= 28
+        colors = {
+            image.pixelColor(x, y).name()
+            for y in range(image.height())
+            for x in range(image.width())
+            if image.pixelColor(x, y).alpha() == 255
+        }
+        assert {BG_COLOR, FRAME_COLOR, TILE_COLOR} <= colors
     finally:
         widget.close()
         widget.deleteLater()

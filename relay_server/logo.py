@@ -1,4 +1,4 @@
-"""Re-export the shared app logo for the server tray GUI and icon generator.
+"""Re-export the shared app logo for the server tray GUI.
 
 The single source of truth lives in ``desktop_client.logo`` (pure
 ``PySide6-Essentials`` vector geometry, mpv-free) so the desktop client,
@@ -10,6 +10,6 @@ after changing the drawing.
 
 from __future__ import annotations
 
-from desktop_client.logo import ICON_SIZES, logo_svg, make_icon, paint_logo
+from desktop_client.logo import make_icon, paint_logo
 
-__all__ = ["ICON_SIZES", "logo_svg", "make_icon", "paint_logo"]
+__all__ = ["make_icon", "paint_logo"]

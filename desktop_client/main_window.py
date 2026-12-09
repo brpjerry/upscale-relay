@@ -65,7 +65,6 @@ from .chapters import (
     step_target,
 )
 from . import hdr_output, theme
-from .logo import make_icon
 from .settings import CACHE_CHOICES_MIB, CACHE_DEFAULT_MIB, AppSettings, format_cache_size, format_skip
 from .theme import Icons
 from .widgets import (
@@ -337,7 +336,6 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self.options = options
         self.settings = settings
         self.setWindowTitle("Upscale Relay")
-        self.setWindowIcon(make_icon())
         self.resize(1280, 780)
         if hasattr(app.styleHints(), "colorSchemeChanged"):
             app.styleHints().colorSchemeChanged.connect(self._on_color_scheme_changed)

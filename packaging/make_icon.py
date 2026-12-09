@@ -54,7 +54,7 @@ def main() -> None:
     print(f"wrote {ico_path} ({ico_path.stat().st_size} bytes, sizes {ICON_SIZES})")
 
     svg_path = Path(__file__).parent / "arch" / "upscale-relay.svg"
-    svg_path.write_text(logo_svg(), encoding="utf-8")
+    svg_path.write_text(logo_svg(), encoding="utf-8", newline="\n")
     print(f"wrote {svg_path} ({svg_path.stat().st_size} bytes)")
 
 
