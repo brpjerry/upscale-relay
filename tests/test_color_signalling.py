@@ -158,6 +158,50 @@ def test_rgb_round_trip_returns_the_source(pix_fmt, rgb_format):
         assert abs((_plane(back, index) - _plane(frame, index)).mean()) < 0.25
 
 
+# Bugs caught: 0, False positives: 0
+def test_unspecified_chroma_location_defaults_to_left_in_rgb_and_output():
+    # Untagged MPEG-2/H.264/HEVC/AV1 4:2:0 defaults to LEFT chroma siting in
+    # mpv and the codec specs, whereas libswscale defaults UNSPECIFIED (0) to
+    # CENTER (2), shifting chroma +0.5 luma pixels right on untagged sources.
+    width, height = 64, 64
+    frame = av.VideoFrame(width, height, "yuv420p")
+    y = np.full((height, width), 128, dtype=np.uint8)
+    y[:, width // 2 :] = 200
+    cb = np.full((height // 2, width // 2), 128, dtype=np.uint8)
+    cb[:, width // 4 :] = 220
+    cr = np.full((height // 2, width // 2), 128, dtype=np.uint8)
+    frame.planes[0].update(y)
+    frame.planes[1].update(cb)
+    frame.planes[2].update(cr)
+    frame.colorspace, frame.color_range = 5, 1
+    assert frame.chroma_location == 0
+
+    color = VideoColor.resolve(frame, width, height)
+    assert color.chroma_location == 1  # AVCHROMA_LOC_LEFT
+
+    rgb_unspec = color.to_rgb(VideoReformatter(), frame, "rgb24").to_ndarray()
+    assert frame.chroma_location == 0  # caller frame is not mutated
+
+    frame.chroma_location = 1
+    rgb_left = color.to_rgb(VideoReformatter(), frame, "rgb24").to_ndarray()
+    np.testing.assert_array_equal(rgb_unspec, rgb_left)
+
+    # Explicit non-zero siting (e.g. CENTER=2 or TOPLEFT=3) is preserved.
+    frame.chroma_location = 2
+    color_center = VideoColor.resolve(frame, width, height)
+    assert color_center.chroma_location == 2
+    rgb_center = color_center.to_rgb(VideoReformatter(), frame, "rgb24").to_ndarray()
+    assert not np.array_equal(rgb_center, rgb_left)
+
+    # RGB->YUV output carries the resolved chroma siting instead of falling back to CENTER.
+    out = color.to_output(
+        VideoReformatter(),
+        av.VideoFrame.from_ndarray(rgb_left, format="rgb24"),
+        pix_fmt="yuv420p",
+    )
+    assert out.chroma_location == 1
+
+
 def test_full_range_bt709_survives_passthrough(tmp_path):
     source = tmp_path / "bt709-full.mkv"
     _write(source, (64, 64), (180, 80, 130), FULL_709)

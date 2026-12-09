@@ -26,6 +26,7 @@ _PRI_BT709, _PRI_BT470BG, _PRI_SMPTE170M = 1, 5, 6
 _TRC_BT709, _TRC_PQ, _TRC_HLG = 1, 16, 18
 _UNSPECIFIED = (0, 2)  # 0 is "reserved" for primaries/transfer, 2 "unspecified"
 _SPC_UNSPECIFIED = 2
+_CHROMA_LOC_UNSPECIFIED, _CHROMA_LOC_LEFT = 0, 1
 
 # libswscale coefficient set (SWS_CS_*) for each matrix it converts.
 _SWS_MATRIX = {
@@ -78,16 +79,24 @@ class VideoColor:
     range: int
     primaries: int
     transfer: int
+    # MPEG-2/H.264/HEVC/AV1 and mpv default unspecified 4:2:0 chroma siting to
+    # LEFT; libswscale otherwise falls back to CENTER (JPEG), shifting chroma
+    # +0.5 luma px right on untagged sources.
+    chroma_location: int = _CHROMA_LOC_LEFT
 
     @classmethod
     def resolve(cls, tags, width: int, height: int) -> "VideoColor":
         """From anything carrying FFmpeg colour tags (a frame or codec context)."""
-        return cls.resolve_values(*color_tags_of(tags), width, height)
+        return cls.resolve_values(
+            *color_tags_of(tags), width, height,
+            chroma_location=int(getattr(tags, "chroma_location", _CHROMA_LOC_UNSPECIFIED)),
+        )
 
     @classmethod
     def resolve_values(
         cls, matrix: int, color_range: int, primaries: int, transfer: int,
         width: int, height: int,
+        chroma_location: int = _CHROMA_LOC_UNSPECIFIED,
     ) -> "VideoColor":
         """Fill unspecified tags as mpv would for a ``width`` x ``height`` source.
 
@@ -110,7 +119,9 @@ class VideoColor:
                 primaries = _PRI_BT709
         if transfer in _UNSPECIFIED:
             transfer = _TRC_BT709
-        return cls(matrix, color_range, primaries, transfer)
+        if chroma_location == _CHROMA_LOC_UNSPECIFIED:
+            chroma_location = _CHROMA_LOC_LEFT
+        return cls(matrix, color_range, primaries, transfer, chroma_location)
 
     @property
     def _sws_matrix(self) -> int:
@@ -127,6 +138,8 @@ class VideoColor:
         target.color_range = self.range
         target.color_primaries = self.primaries
         target.color_trc = self.transfer
+        if hasattr(target, "chroma_location"):
+            target.chroma_location = self.chroma_location
 
     @property
     def is_hdr(self) -> bool:
@@ -138,25 +151,43 @@ class VideoColor:
         describes (RGB frames pass through)."""
         if frame.format.is_rgb:
             return reformatter.reformat(frame, format=format)
-        return reformatter.reformat(
-            frame, format=format,
-            src_colorspace=self._sws_matrix, src_color_range=self.range,
-            interpolation=_TO_RGB_FLAGS,
-        )
+        orig_loc = frame.chroma_location
+        if orig_loc == _CHROMA_LOC_UNSPECIFIED:
+            frame.chroma_location = self.chroma_location
+        try:
+            return reformatter.reformat(
+                frame, format=format,
+                src_colorspace=self._sws_matrix, src_color_range=self.range,
+                interpolation=_TO_RGB_FLAGS,
+            )
+        finally:
+            if orig_loc == _CHROMA_LOC_UNSPECIFIED:
+                frame.chroma_location = orig_loc
 
     def to_output(self, reformatter, frame, *, width=None, height=None,
                   pix_fmt: str, interpolation=None):
         """Scale and convert an RGB frame, or a YUV frame this describes, to
-        the encoder's YUV format with this matrix and range."""
-        if frame.format.is_rgb:
-            return reformatter.reformat(
-                frame, width=width, height=height, format=pix_fmt,
-                dst_colorspace=self._sws_matrix, dst_color_range=self.range,
-                interpolation=interpolation,
-            )
-        return reformatter.reformat(
-            frame, width=width, height=height, format=pix_fmt,
-            src_colorspace=self._sws_matrix, dst_colorspace=self._sws_matrix,
-            src_color_range=self.range, dst_color_range=self.range,
-            interpolation=interpolation,
-        )
+        the encoder's YUV format with this matrix, range and chroma siting."""
+        orig_loc = frame.chroma_location
+        override_loc = frame.format.is_rgb or orig_loc == _CHROMA_LOC_UNSPECIFIED
+        if override_loc:
+            frame.chroma_location = self.chroma_location
+        result = None
+        try:
+            if frame.format.is_rgb:
+                result = reformatter.reformat(
+                    frame, width=width, height=height, format=pix_fmt,
+                    dst_colorspace=self._sws_matrix, dst_color_range=self.range,
+                    interpolation=interpolation,
+                )
+            else:
+                result = reformatter.reformat(
+                    frame, width=width, height=height, format=pix_fmt,
+                    src_colorspace=self._sws_matrix, dst_colorspace=self._sws_matrix,
+                    src_color_range=self.range, dst_color_range=self.range,
+                    interpolation=interpolation,
+                )
+            return result
+        finally:
+            if override_loc and result is not frame:
+                frame.chroma_location = orig_loc
