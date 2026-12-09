@@ -81,7 +81,7 @@ def _desktop_contents() -> str:
         f"Name={_VALUE_NAME}\n"
         "Comment=Upscale Relay server in the system tray\n"
         f"Exec={exec_line} {AUTOSTART_ARG}\n"
-        "Icon=video-display\n"
+        "Icon=upscale-relay\n"
         "Terminal=false\n"
         "X-GNOME-Autostart-enabled=true\n"
     )

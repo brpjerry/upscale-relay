@@ -45,12 +45,14 @@ package_upscale-relay-client() {
     "${_python[@]}" "upscale-relay-common=$pkgver-$pkgrel"
     'python-av' 'python-numpy' 'python-aiohttp' 'python-zeroconf'
     'pyside6' 'python-qasync' 'python-mpv' 'mpv' 'qt6-wayland' 'qt6-svg'
-    'python-dbus-next'
+    'python-dbus-next' 'hicolor-icon-theme'
   )
   cd "$srcdir/upscale-relay/client"
   /usr/bin/python -m installer --destdir="$pkgdir" dist/*.whl
   install -Dm644 upscale-relay-client.desktop \
     "$pkgdir/usr/share/applications/upscale-relay-client.desktop"
+  install -Dm644 upscale-relay.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/upscale-relay.svg"
   install -Dm644 "$srcdir/upscale-relay/.source-revision" \
     "$pkgdir/usr/share/doc/upscale-relay-client/source-revision"
 }

@@ -21,13 +21,14 @@ Keep `AGENTS.md` and `CLAUDE.md` identical apart from the heading.
   see Hard rules). Display mapping (`display_mapping.py`, PROTOCOL §3.6) runs
   FFmpeg's `libplacebo` on Vulkan in a per-epoch subprocess. Tray GUI in
   `tray.py`, `gui_settings.py`, `autostart.py`, `logo.py` (`relay-server-gui`;
-  regenerate `packaging/icon.ico` via `packaging/make_icon.py` after icon edits).
+  regenerate `packaging/icon.ico` and `packaging/arch/upscale-relay.svg` via
+  `packaging/make_icon.py` after icon edits).
   On Linux with the packaged systemd user unit installed, the tray controls
   that service (`user_service.py`, editing `server.env`) instead of running an
   in-process server. `server.py` must stay Qt-import-free. The tray imports
-  `desktop_client.theme` and `desktop_client.widgets`, so those two modules
-  must stay `PySide6-Essentials`-only and mpv-free (`tests/test_server_tray.py`
-  enforces this).
+  `desktop_client.logo`, `desktop_client.theme`, and `desktop_client.widgets`,
+  so those modules must stay `PySide6-Essentials`-only and mpv-free
+  (`tests/test_server_tray.py` enforces this).
 - `relay_client_core/` — demux/uplink/control/downlink library + `relay-client`
   headless CLI (used by integration tests).
 - `desktop_client/` — PySide6 + qasync + python-mpv player (`relay-desktop`),

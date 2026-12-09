@@ -10,6 +10,7 @@ relay-client --help >/dev/null
 relay-desktop --help >/dev/null
 python -I /repo/smoke.py
 test -f /usr/share/applications/upscale-relay-client.desktop
+test -f /usr/share/icons/hicolor/scalable/apps/upscale-relay.svg
 test ! -e /usr/bin/relay-server
 test ! -e /usr/bin/relay-server-gui
 test ! -e /usr/bin/upscale-cli

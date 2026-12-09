@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
+from .logo import paint_logo
 from .theme import Icons, mix
 
 
@@ -476,22 +477,19 @@ class SidePanel(QFrame):
 
 
 class Logo(QWidget):
-    """The accent tile with a play mark that heads the sidebar."""
+    """The app icon badge that heads the sidebar."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedSize(28, 28)
 
     def paintEvent(self, _event) -> None:
-        t = theme.current()
+        dpr = max(1.0, self.devicePixelRatioF())
+        pixmap = paint_logo(max(1, round(min(self.width(), self.height()) * dpr)))
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(t.accent))
-        painter.drawRoundedRect(QRectF(self.rect()), 8, 8)
-        pixmap = theme.icon_pixmap(Icons.play, t.accent_ink, 18, self.devicePixelRatioF())
-        painter.drawPixmap(QRectF(6, 5, 18, 18), pixmap, QRectF(pixmap.rect()))
+        painter.drawPixmap(QRectF(self.rect()), pixmap, QRectF(pixmap.rect()))
         painter.end()
 
 

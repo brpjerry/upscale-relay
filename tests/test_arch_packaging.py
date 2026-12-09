@@ -20,7 +20,7 @@ _EXPECTED = {
     "client": (
         {"desktop_client", "relay_client_core"},
         {"relay-client", "relay-desktop"},
-        {"upscale-relay-client.desktop"},
+        {"upscale-relay-client.desktop", "upscale-relay.svg"},
     ),
     "server": (
         {"relay_server", "upscale_cli"},
@@ -87,6 +87,7 @@ def test_each_package_contains_only_its_code_and_metadata(tmp_path):
     assert f"pkgver={release}{prerelease.replace('.', '')}\n" in recipe
     assert "pkgrel=1\n" in recipe
     assert not re.search(r"@[A-Z_]+@", recipe)  # every placeholder filled
+    assert "usr/share/icons/hicolor/scalable/apps/upscale-relay.svg" in recipe
     assert (tmp_path / "upscale-relay-server.install").is_file()
 
 
@@ -106,3 +107,22 @@ def test_release_tag_must_match_packaged_version(tmp_path):
     with pytest.raises(ValueError, match="does not match"):
         prepare_arch.prepare(destination, "v99999.0.0")
     assert not destination.exists()
+
+
+# Bugs caught: 0, False positives: 0
+def test_desktop_entry_matches_app_desktop_file_name_and_icon():
+    import ast
+
+    tree = ast.parse((ROOT / "desktop_client" / "app.py").read_text(encoding="utf-8"))
+    desktop_name = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "DESKTOP_FILE_NAME":
+                    desktop_name = ast.literal_eval(node.value)
+    assert desktop_name, "DESKTOP_FILE_NAME missing from desktop_client/app.py"
+    desktop_file = ROOT / "packaging" / "arch" / f"{desktop_name}.desktop"
+    assert desktop_file.is_file()
+    contents = desktop_file.read_text(encoding="utf-8")
+    assert "Icon=upscale-relay\n" in contents
+    assert (ROOT / "packaging" / "arch" / "upscale-relay.svg").is_file()

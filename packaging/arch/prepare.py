@@ -45,7 +45,7 @@ PARTS = {
         "Desktop and headless clients for Upscale Relay",
         ("desktop_client", "relay_client_core"),
         ("relay-client", "relay-desktop"),
-        ("upscale-relay-client.desktop",),
+        ("upscale-relay-client.desktop", "upscale-relay.svg"),
     ),
     "server": (
         "upscale-relay-server",

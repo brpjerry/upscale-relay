@@ -16,6 +16,8 @@ from qasync import QEventLoop
 
 from .options import DesktopOptions
 
+DESKTOP_FILE_NAME = "upscale-relay-client"
+
 
 def parse_args(argv: list[str] | None = None) -> tuple[DesktopOptions, list[str]]:
     parser = argparse.ArgumentParser(prog="relay-desktop")
@@ -78,6 +80,10 @@ def main() -> None:
     # consuming the relay-specific flags above.
     request_true_color()
     app = QApplication([sys.argv[0], *qt_args])
+    app.setDesktopFileName(DESKTOP_FILE_NAME)
+    from .logo import make_icon
+
+    app.setWindowIcon(make_icon())
     # QApplication sets the process locale from the environment; libmpv
     # aborts ("Non-C locale detected") unless LC_NUMERIC is "C".
     import locale
