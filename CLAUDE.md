@@ -267,24 +267,32 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   over localhost TCP (exact PTS, avoids tiny Windows pipes). Stamps increasing
   DTS <= PTS for B-frame sources, prepends `setparams` for container-only HDR
   tags, disables implicit Vulkan overlay layers (`VK_LOADER_LAYERS_DISABLE=~implicit~`),
-  and bounds muxed-aux `hold()` with a 0.25 s idle flush so probing never
-  deadlocks. Only DV profile 5 is mapped for PQ targets (FFmpeg `libplacebo`
-  lacks a target-peak option).
+  and caps muxed-aux `hold()` at 4096 items (`_HOLD_MAX`) with a 0.25 s idle
+  flush (`_idle()`) that must also run in the reader's `accept()` wait while
+  ffmpeg probes its input (otherwise a full `hold()` deadlocks). Only DV
+  profile 5 is mapped for PQ targets (FFmpeg `libplacebo` lacks a target-peak
+  option).
 - **Session release barrier & resume:** Never open a session while an earlier
-  one may still hold native owners (`_confirm_previous_release` is the single
-  desktop gate). Resumable sessions (`SESSION_RESUME_GRACE_S = 120 s`) outlive
-  a dead control socket, so `wait_session_released(resume_token=...)` resumes
-  and tears them down first. A WS handler superseded by resume
+  one may still hold native owners. After an unacknowledged teardown, clients
+  remember the session and poll `GET /status` before the next `open_session`
+  (PROTOCOL §1.1, 60 s against the server's 45 s worst case;
+  `_confirm_previous_release` is the single desktop gate). Resumable sessions
+  (`SESSION_RESUME_GRACE_S = 120 s`) outlive a dead control socket, so always
+  keep the `resume_token` alongside the session ID wherever an unacknowledged
+  teardown is recorded and pass it to `wait_session_released(resume_token=...)`
+  to resume and tear them down first. A WS handler superseded by resume
   (`session.ws is not ws`) must leave the session untouched.
 - **Resolution guards:** Single models and `.multi.json` stages enforce
   manifest `max_height` (with 16:9-derived `max_width`; default `2159` for >1x,
   uncapped for 1x). When all stages skip, the server runs passthrough with no
   worker and sets `session_opened.model_skipped_by_bounds = true`.
-- **Benchmarking & repro:** TRT builds engines from live GPU timings — never
-  build `.trt_cache` while the GPU is busy. Reproduce any playback bug on
-  `passthrough` first (GPU or Wi-Fi starvation mimics client frame-drop bugs;
-  note the desktop client has no "server is not keeping up" banner yet — that
-  is Android-only).
+- **Benchmarking & repro:** TRT builds engines from live GPU timings — engines
+  built while the GPU is busy stay permanently slow; fix by deleting
+  `<models-dir>/.trt_cache` and rebuilding on an idle GPU. Reproduce any
+  playback bug on `passthrough` first (GPU or Wi-Fi starvation mimics client
+  frame-drop bugs; tells are `/status` `sessions[].pipeline.fps` below source
+  rate and mpv `cache` draining toward zero; note the desktop client has no
+  "server is not keeping up" banner yet — that is Android-only).
 
 ## Known Limitations
 
