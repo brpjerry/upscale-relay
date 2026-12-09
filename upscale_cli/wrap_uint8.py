@@ -26,6 +26,7 @@ import onnx
 from onnx import TensorProto, helper
 
 _PREFIX = "u8wrap_"
+_BT709_LUMA = (0.2126, 0.7152, 0.0722)
 
 
 def _scalar(name: str, value: float, elem_type: int) -> onnx.TensorProto:
@@ -34,11 +35,24 @@ def _scalar(name: str, value: float, elem_type: int) -> onnx.TensorProto:
     return helper.make_tensor(name, elem_type, [], [float(value)])
 
 
+def _luma_conv_weight(name: str, elem_type: int) -> onnx.TensorProto:
+    dtype = np.float16 if elem_type == TensorProto.FLOAT16 else np.float32
+    arr = np.array(_BT709_LUMA, dtype=dtype).reshape(1, 3, 1, 1)
+    return helper.make_tensor(name, elem_type, [1, 3, 1, 1], arr.tobytes(), raw=True)
+
+
 def wrap_uint8_io(model: onnx.ModelProto, value_range: tuple[float, float],
-                  channel_order: str = "rgb") -> onnx.ModelProto:
+                  channel_order: str = "rgb", channels: str = "rgb") -> onnx.ModelProto:
     """Returns a new ModelProto with uint8 NHWC input 'u8wrap_in' and uint8
     NHWC output 'u8wrap_out'. Raises on models this doesn't fit (multiple
-    inputs/outputs, non-float IO)."""
+    inputs/outputs, non-float IO).
+
+    When ``channels == "chroma"`` (1x models only), the output keeps the
+    input's BT.709 luma Y and takes Cb/Cr from the model output:
+    ``out_rgb = M_rgb + (Y(in_rgb) - Y(M_rgb))``.
+    """
+    if channels not in ("rgb", "chroma"):
+        raise ValueError(f"unsupported channels mode {channels!r}")
     model = onnx.ModelProto.FromString(model.SerializeToString())  # deep copy
     g = model.graph
     if len(g.input) != 1 or len(g.output) != 1:
@@ -62,6 +76,8 @@ def wrap_uint8_io(model: onnx.ModelProto, value_range: tuple[float, float],
         inits += [_scalar(_PREFIX + "lo", lo, elem)]
     if channel_order == "bgr":
         inits += [helper.make_tensor(_PREFIX + "chidx", TensorProto.INT64, [3], [2, 1, 0])]
+    if channels == "chroma":
+        inits += [_luma_conv_weight(_PREFIX + "luma_w", elem)]
 
     # -- pre: uint8 NHWC -> float NCHW normalized ---------------------------------
     pre_nodes.append(helper.make_node("Cast", [_PREFIX + "in"], [_PREFIX + "f"],
@@ -94,13 +110,34 @@ def wrap_uint8_io(model: onnx.ModelProto, value_range: tuple[float, float],
         cur = _PREFIX + "shifted"
     post_nodes.append(helper.make_node("Mul", [cur, _PREFIX + "denorm"], [_PREFIX + "descaled"],
                                        name=_PREFIX + "mul_out"))
-    post_nodes.append(helper.make_node("Round", [_PREFIX + "descaled"], [_PREFIX + "rounded"],
+    cur = _PREFIX + "descaled"
+    if channels == "chroma":
+        if channel_order == "bgr":
+            post_nodes.append(helper.make_node("Gather", [cur, _PREFIX + "chidx"], [_PREFIX + "swapback"],
+                                               name=_PREFIX + "swap_out", axis=1))
+            cur = _PREFIX + "swapback"
+        # Clip model output before extracting Y/CbCr so out-of-range overshoot
+        # cannot shift the luma difference, then restore input luma Y.
+        post_nodes.append(helper.make_node(
+            "Clip", [cur, _PREFIX + "clip_min", _PREFIX + "clip_max"],
+            [_PREFIX + "model_clipped"], name=_PREFIX + "clip_pre_chroma"))
+        post_nodes.append(helper.make_node(
+            "Sub", [_PREFIX + "nchw", _PREFIX + "model_clipped"],
+            [_PREFIX + "chroma_diff"], name=_PREFIX + "chroma_sub"))
+        post_nodes.append(helper.make_node(
+            "Conv", [_PREFIX + "chroma_diff", _PREFIX + "luma_w"],
+            [_PREFIX + "chroma_dy"], name=_PREFIX + "chroma_luma"))
+        post_nodes.append(helper.make_node(
+            "Add", [_PREFIX + "model_clipped", _PREFIX + "chroma_dy"],
+            [_PREFIX + "chroma_merged"], name=_PREFIX + "chroma_add"))
+        cur = _PREFIX + "chroma_merged"
+    post_nodes.append(helper.make_node("Round", [cur], [_PREFIX + "rounded"],
                                        name=_PREFIX + "round_out"))
     post_nodes.append(helper.make_node(
         "Clip", [_PREFIX + "rounded", _PREFIX + "clip_min", _PREFIX + "clip_max"],
         [_PREFIX + "clipped"], name=_PREFIX + "clip_out"))
     cur = _PREFIX + "clipped"
-    if channel_order == "bgr":
+    if channels != "chroma" and channel_order == "bgr":
         post_nodes.append(helper.make_node("Gather", [cur, _PREFIX + "chidx"], [_PREFIX + "swapback"],
                                            name=_PREFIX + "swap_out", axis=1))
         cur = _PREFIX + "swapback"
@@ -125,12 +162,14 @@ _OUT_MAX = 1023.0
 
 
 def wrap_rgb48_io(model: onnx.ModelProto, value_range: tuple[float, float],
-                  channel_order: str = "rgb") -> onnx.ModelProto:
+                  channel_order: str = "rgb", channels: str = "rgb") -> onnx.ModelProto:
     """Returns a new ModelProto with input 'u16wrap_in' and output
     'u16wrap_out', both uint8 [N,H,W,3,2]: rgb48le samples as their low and
     high bytes. The output carries 10 significant bits, enough for every
     deep-colour encoder and exact in fp16 engines (integers up to 2048 are
     representable)."""
+    if channels not in ("rgb", "chroma"):
+        raise ValueError(f"unsupported channels mode {channels!r}")
     model = onnx.ModelProto.FromString(model.SerializeToString())  # deep copy
     g = model.graph
     if len(g.input) != 1 or len(g.output) != 1:
@@ -149,7 +188,7 @@ def wrap_rgb48_io(model: onnx.ModelProto, value_range: tuple[float, float],
     inits = [
         const("w_lo", 1.0 / 65535.0), const("w_hi", 256.0 / 65535.0),
         const("span", hi - lo), const("lo", lo), const("inv_span", 1.0 / (hi - lo)),
-        const("out_max", _OUT_MAX), const("zero", 0.0),
+        const("out_max", _OUT_MAX), const("zero", 0.0), const("one", 1.0),
         const("quarter", 0.25), const("four", 4.0), const("sixty_four", 64.0),
         const("sixteenth", 1.0 / 16.0),
         helper.make_tensor(_P16 + "idx0", TensorProto.INT64, [], [0]),
@@ -158,6 +197,8 @@ def wrap_rgb48_io(model: onnx.ModelProto, value_range: tuple[float, float],
     ]
     if channel_order == "bgr":
         inits.append(helper.make_tensor(_P16 + "chidx", TensorProto.INT64, [3], [2, 1, 0]))
+    if channels == "chroma":
+        inits.append(_luma_conv_weight(_P16 + "luma_w", f32))
 
     p = _P16
     pre = [
@@ -187,13 +228,32 @@ def wrap_rgb48_io(model: onnx.ModelProto, value_range: tuple[float, float],
         helper.make_node("Cast", [orig_out.name], [p + "outf"], name=p + "cast_model_out", to=f32),
         helper.make_node("Sub", [p + "outf", p + "lo"], [p + "shifted"], name=p + "shifted"),
         helper.make_node("Mul", [p + "shifted", p + "inv_span"], [p + "unit_out"], name=p + "unit_out"),
-        helper.make_node("Mul", [p + "unit_out", p + "out_max"], [p + "scaled"], name=p + "scaled"),
+    ]
+    cur = p + "unit_out"
+    if channels == "chroma":
+        if channel_order == "bgr":
+            post.append(helper.make_node("Gather", [cur, p + "chidx"], [p + "swapback"],
+                                         name=p + "swap_out", axis=1))
+            cur = p + "swapback"
+        post += [
+            helper.make_node("Clip", [cur, p + "zero", p + "one"], [p + "unit_clipped"],
+                             name=p + "clip_pre_chroma"),
+            helper.make_node("Sub", [p + "nchw", p + "unit_clipped"], [p + "chroma_diff"],
+                             name=p + "chroma_sub"),
+            helper.make_node("Conv", [p + "chroma_diff", p + "luma_w"], [p + "chroma_dy"],
+                             name=p + "chroma_luma"),
+            helper.make_node("Add", [p + "unit_clipped", p + "chroma_dy"], [p + "chroma_merged"],
+                             name=p + "chroma_add"),
+        ]
+        cur = p + "chroma_merged"
+    post += [
+        helper.make_node("Mul", [cur, p + "out_max"], [p + "scaled"], name=p + "scaled"),
         helper.make_node("Round", [p + "scaled"], [p + "rounded"], name=p + "rounded"),
         helper.make_node("Clip", [p + "rounded", p + "zero", p + "out_max"], [p + "v"],
                          name=p + "clip"),
     ]
     cur = p + "v"
-    if channel_order == "bgr":
+    if channels != "chroma" and channel_order == "bgr":
         post.append(helper.make_node("Gather", [cur, p + "chidx"], [p + "swapback"],
                                      name=p + "swap_out", axis=1))
         cur = p + "swapback"

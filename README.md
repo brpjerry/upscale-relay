@@ -151,11 +151,14 @@ HEVC defaults to the P4 low-delay profile. Server-wide experimental overrides
 remain available through `--lossless-hevc-profile`; see
 [quality tier notes](docs/TIER_NOTES.md#lossless-hevc-server-profiles).
 
-Models are user-supplied `.onnx` files dropped into `models/`. When a matching
-JSON manifest is absent, the server creates one with RGB `[0, 1]` defaults and
-a 2x scale. Filename markers such as `3x`/`x3` or `4x`/`x4` select that scale
-instead. An explicit manifest can override the defaults
-(`{"scale_factor": 2, "channel_order": "rgb", "value_range": [0.0, 1.0]}`).
+Models are user-supplied `.onnx` files dropped into `models/` (or `.multi.json`
+multi-model presets — see [presets/](presets/README.md)). When a matching JSON
+manifest is absent, one is created with RGB `[0, 1]` defaults, a 2x scale (or
+filename markers such as `1x`, `3x`/`x3`, `4x`/`x4`), and a `max_height` guard
+of `2159` for >1x upscalers (`null` for 1x models) so 4K and UHD-scope sources
+skip upscaling automatically. An explicit manifest can override any field
+(`{"scale_factor": 2, "channel_order": "rgb", "value_range": [0.0, 1.0], "max_height": 2159}`,
+or `"max_height": null` to disable the ceiling).
 On Windows source installs, the desktop client and full GUI tests require
 `mpv-dev/libmpv-2.dll` from an `mpv-dev-x86_64` archive; the server release
 binaries do not. See the exact [Windows setup](docs/CLIENT_WINDOWS.md). Linux

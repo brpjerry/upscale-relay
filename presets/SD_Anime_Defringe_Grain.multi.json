@@ -1,0 +1,26 @@
+{
+  "name": "SD Anime - Defringe + Grain",
+  "description": "Chroma-only de-fringing plus grain-preserving SD-to-HD-to-4K anime upscaling. Benchmarked at ~16.5 ms (~61 fps) at 1024x576 on RTX 5090 TensorRT FP16.",
+  "max_height": 2159,
+  "stages": [
+    {
+      "model": "1x_StarSample_V2.0_Lite_NS-fp16-opset17.onnx",
+      "max_height": 1080,
+      "channels": "chroma",
+      "source": "https://github.com/Derpiesaurus/models/releases/tag/v2.0_Lite_NS",
+      "notes": "1x SPAN chroma-only cleanup; removes color bleed while preserving original luma and background texture."
+    },
+    {
+      "model": "2x_AnimeJaNai_SD_V1beta34_Compact_1x3xHxW_dyn-HW_strong_fp16_op21_dynamo.onnx",
+      "max_height": 720,
+      "source": "https://github.com/the-database/mpv-AnimeJaNai",
+      "notes": "2x SD-to-HD anime restoration; preserves fine grain better than smoother alternatives."
+    },
+    {
+      "model": "2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16.onnx",
+      "max_height": 1440,
+      "source": "https://github.com/the-database/mpv-AnimeJaNai",
+      "notes": "2x HD-to-4K refinement; sharpens linework while preserving bokeh depth of field."
+    }
+  ]
+}

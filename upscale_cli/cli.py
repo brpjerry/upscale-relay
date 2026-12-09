@@ -39,7 +39,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("input")
     run.add_argument("output")
     run.add_argument("--hwaccel", default="auto", choices=["auto", "cuda", "d3d11va", "none"])
-    run.add_argument("--model", help="path to .onnx super-resolution model")
+    run.add_argument("--model", help="path to .onnx model or .multi.json chain preset")
     run.add_argument("--ep", default="auto", choices=["auto", "tensorrt", "cuda", "dml", "cpu"],
                      help="onnxruntime execution provider")
     run.add_argument("--tile-size", default="auto",
@@ -120,11 +120,8 @@ def main(argv: list[str] | None = None) -> int:
     # run
     if _same_file(args.input, args.output):
         parser.error("input and output must be different files")
-    stages = []
+    tile: int | str | None = None
     if args.model:
-        from .infer import OnnxUpscaler
-
-        tile: int | str | None
         try:
             if args.tile_size == "auto":
                 tile = "auto"
@@ -132,14 +129,8 @@ def main(argv: list[str] | None = None) -> int:
                 tile = None
             else:
                 tile = int(args.tile_size)
-            stages.append(OnnxUpscaler(args.model, ep=args.ep, tile_size=tile, overlap=args.tile_overlap))
         except ValueError as err:
             parser.error(str(err))
-    if args.fit:
-        from .fit import FitStage
-
-        fit_w, _, fit_h = args.fit.partition("x")
-        stages.append(FitStage(int(fit_w), int(fit_h), align=args.fit_align))
 
     if args.quality:
         from .encode import select_encoder
@@ -153,6 +144,37 @@ def main(argv: list[str] | None = None) -> int:
             print(f"decode: {source.hwaccel_active} (hardware)", file=sys.stderr)
         else:
             print("decode: software", file=sys.stderr)
+        stages = []
+        if args.model:
+            from .infer import ChainedUpscaler, OnnxUpscaler
+            from .manifest import resolve_stages
+
+            src_w = source.stream.width or source.stream.codec_context.width
+            src_h = source.stream.height or source.stream.codec_context.height
+            try:
+                active = resolve_stages(args.model, src_w, src_h)
+                if not active:
+                    print(
+                        f"model: {Path(args.model).name} skipped "
+                        f"(source {src_w}x{src_h} exceeds max_height)",
+                        file=sys.stderr,
+                    )
+                elif len(active) == 1:
+                    stages.append(OnnxUpscaler(
+                        str(active[0].model_path), ep=args.ep, tile_size=tile,
+                        overlap=args.tile_overlap, channels=active[0].channels,
+                    ))
+                else:
+                    stages.append(ChainedUpscaler(
+                        active, ep=args.ep, tile_size=tile, overlap=args.tile_overlap,
+                    ))
+            except (ValueError, FileNotFoundError) as err:
+                parser.error(str(err))
+        if args.fit:
+            from .fit import FitStage
+
+            fit_w, _, fit_h = args.fit.partition("x")
+            stages.append(FitStage(int(fit_w), int(fit_h), align=args.fit_align))
         with FrameSink(
             args.output,
             time_base=source.time_base,

@@ -31,10 +31,12 @@ def test_missing_manifest_is_generated(tmp_path):
     assert manifest.scale_factor == 3
     assert manifest.channel_order == "rgb"
     assert manifest.value_range == (0.0, 1.0)
+    assert manifest.max_height == 2159
     assert json.loads(model_path.with_suffix(".json").read_text(encoding="utf-8")) == {
         "scale_factor": 3,
         "channel_order": "rgb",
         "value_range": [0.0, 1.0],
+        "max_height": 2159,
     }
 
 
