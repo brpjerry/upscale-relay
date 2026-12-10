@@ -332,12 +332,22 @@ def test_chained_upscaler_and_subprocess_worker_run_1x_chroma_2x_2x(tmp_path, io
 
 # Bugs caught: 0, False positives: 0
 def test_repo_shipped_preset_parses_cleanly():
-    preset_path = Path(__file__).resolve().parents[1] / "presets" / "SD_Anime_Defringe_Grain.multi.json"
-    multi = MultiModelManifest.load(preset_path)
-    assert multi.max_height == 2159
-    assert len(multi.stages) == 3
-    assert multi.stages[0].channels == "chroma"
-    assert all(stage.source for stage in multi.stages)
+    presets_dir = Path(__file__).resolve().parents[1] / "presets"
+    preset_paths = sorted(presets_dir.glob("*.multi.json"))
+    loaded = {}
+    for preset_path in preset_paths:
+        multi = MultiModelManifest.load(preset_path)
+        assert multi.max_height == 2159
+        assert all(stage.source for stage in multi.stages)
+        loaded[preset_path.name] = multi
+
+    defringe = loaded["SD_Anime_Defringe_Grain.multi.json"]
+    assert len(defringe.stages) == 3
+    assert defringe.stages[0].channels == "chroma"
+
+    clean = loaded["SD_Anime_Clean_Grain.multi.json"]
+    assert len(clean.stages) == 2
+    assert all(stage.channels == "rgb" for stage in clean.stages)
 
 
 # Bugs caught: 0, False positives: 0
