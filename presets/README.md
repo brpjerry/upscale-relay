@@ -33,6 +33,11 @@ ceiling (with a 16:9-derived `max_width` so 2.39:1 scope crops like
 
 ## Included presets
 
+* [`SD_Anime_Clean_Grain.multi.json`](SD_Anime_Clean_Grain.multi.json) —
+  2-stage grain-preserving SD-to-HD-to-4K chain (`2x SD -> 2x HD`, no chroma
+  defringing stage) for clean or pre-restored SD anime sources (`~11.2 ms`
+  8-bit GPU chain, ~89 fps on RTX 5090 TensorRT FP16 at 1024x576; skips the SD
+  stage automatically on 1080p inputs).
 * [`SD_Anime_Defringe_Grain.multi.json`](SD_Anime_Defringe_Grain.multi.json) —
   Removes chroma fringing on SD/576p anime with `1x-BleedOut-Compact` (chroma-only)
   while keeping original background grain/paper texture, then upscales to 4K

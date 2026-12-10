@@ -1,0 +1,19 @@
+{
+  "name": "SD Anime - Clean + Grain",
+  "description": "2-stage grain-preserving SD-to-HD-to-4K anime upscaling for clean or pre-restored SD sources (no chroma bleedout pass). Benchmarked at ~11.2 ms (~89.4 fps, 8-bit) at 1024x576 on RTX 5090 TensorRT FP16.",
+  "max_height": 2159,
+  "stages": [
+    {
+      "model": "2x_AnimeJaNai_SD_V1beta34_Compact_1x3xHxW_dyn-HW_strong_fp16_op21_dynamo.onnx",
+      "max_height": 720,
+      "source": "https://github.com/the-database/mpv-AnimeJaNai",
+      "notes": "2x SD-to-HD anime upscaling; narrows 576p line widths cleanly while preserving fine cel/paper grain."
+    },
+    {
+      "model": "2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16.onnx",
+      "max_height": 1440,
+      "source": "https://github.com/the-database/mpv-AnimeJaNai",
+      "notes": "2x HD-to-4K refinement; sharpens linework while preserving bokeh depth of field."
+    }
+  ]
+}
