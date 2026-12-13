@@ -28,7 +28,9 @@ Keep `AGENTS.md` and `CLAUDE.md` identical apart from the heading.
   in-process server. `server.py` must stay Qt-import-free. The tray imports
   `desktop_client.logo`, `desktop_client.theme`, and `desktop_client.widgets`,
   so those modules must stay `PySide6-Essentials`-only and mpv-free
-  (`tests/test_server_tray.py` enforces this).
+  (`tests/test_server_tray.py` enforces this). The tray's "Presets & Auto"
+  window (`presets_window.py`) saves every `WindowTab` (`reload`/`has_changes`/
+  `save`) in one Save-and-restart, Presets first; the Auto tab is `auto_tab.py`.
 - `relay_client_core/` — demux/uplink/control/downlink library + `relay-client`
   headless CLI (used by integration tests).
 - `desktop_client/` — PySide6 + qasync + python-mpv player (`relay-desktop`),

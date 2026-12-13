@@ -476,6 +476,18 @@ class PresetsTab(QWidget):
         """The presets as the window holds them (unsaved names included)."""
         return [item.name for item in self.items]
 
+    def usable_preset_names(self) -> list[str]:
+        """In-memory presets the server could run as they stand: a valid file
+        or draft, named, with every stage model present (the Auto tab's
+        choices)."""
+        if self.store is None:
+            return []
+        return [
+            item.name for item in self.items
+            if item.draft is not None and item.name and item.draft.stages
+            and not self.store.missing_models(item.draft)
+        ]
+
     def current_item(self) -> _Item | None:
         row = self.preset_list.currentRow()
         return self.items[row] if 0 <= row < len(self.items) else None
