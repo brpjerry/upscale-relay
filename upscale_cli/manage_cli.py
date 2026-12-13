@@ -278,12 +278,13 @@ def _save(store: PresetStore, draft: PresetDraft, done: str) -> None:
     _report(store, store.save(draft), done, draft)
 
 
-def _model_usable(path: Path) -> int | None:
-    """The scale of a model the server can load, else ``None``."""
+def _model_usable(path: Path, *, chroma: bool = False) -> bool:
+    """True when the server can load the model (a chroma stage also needs 1x)."""
     try:
-        return read_model_scale(path)
+        scale = read_model_scale(path)
     except (OSError, ValueError, TypeError):
-        return None
+        return False
+    return scale == 1 or not chroma
 
 
 def _available_models(store: PresetStore) -> set[str]:
@@ -292,13 +293,12 @@ def _available_models(store: PresetStore) -> set[str]:
     Presets also need every stage's sidecar readable and chroma stages on 1x
     models, as ``load_model_spec`` requires.
     """
-    names = {path.stem for path in store.models_dir.glob("*.onnx") if _model_usable(path) is not None}
+    names = {path.stem for path in store.models_dir.glob("*.onnx") if _model_usable(path)}
     for entry in store.list_presets():
         if entry.state is not PresetState.OK:
             continue
         if all(
-            (scale := _model_usable(store.models_dir / stage.model)) is not None
-            and (stage.channels != "chroma" or scale == 1)
+            _model_usable(store.models_dir / stage.model, chroma=stage.channels == "chroma")
             for stage in entry.draft.stages
         ):
             names.add(entry.name)

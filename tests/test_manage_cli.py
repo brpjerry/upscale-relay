@@ -460,3 +460,17 @@ def test_auto_set_without_a_change_leaves_the_file_alone(capsys, models):
 
     assert code == 0 and RESTART not in out
     assert path.read_bytes() == before
+
+
+# Bugs caught: 0, False positives: 0
+def test_auto_accepts_models_whose_sidecar_has_no_scale(capsys, models):
+    # A sidecar without scale_factor is valid: discover_models advertises the
+    # model and non-chroma presets that use it.
+    (models / "Plain.onnx").touch()
+    _write(models / "Plain.json", {"max_height": 1080})
+    _write(models / "PlainChain.multi.json", {"stages": [{"model": "Plain.onnx"}]})
+
+    assert _run(capsys, models, "auto", "set", "479", "Plain")[0] == 0
+    assert _run(capsys, models, "auto", "set", "720", "PlainChain")[0] == 0
+    code, out, _ = _run(capsys, models, "auto", "show")
+    assert code == 0 and "Auto is enabled" in out
