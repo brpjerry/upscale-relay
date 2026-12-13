@@ -64,7 +64,7 @@ class FakeService:
 def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("UPSCALE_RELAY_LOCK_DIR", str(tmp_path / "state"))
-    # _on_apply re-registers autostart on Windows: keep off the real Run key.
+    # ServerTab.save re-registers autostart on Windows: keep off the real Run key.
     monkeypatch.setattr(autostart, "is_supported", lambda: False)
 
 

@@ -178,9 +178,11 @@ class ConfigWindow(QWidget):
     def _update_tab_access(self) -> None:
         """Folder tabs are off while the folder is unknown (unreadable
         server.env) or about to change (an unsaved models-folder edit)."""
-        pending = bool(self.server_tab.models_dir_pending()) and not self._error
+        # An emptied field is a pending change too ("" is a folder to switch to).
+        pending = self.server_tab.models_dir_pending() is not None and not self._error
         for tab in self._tabs:
-            tab.setEnabled(not self._error and not pending)
+            # Disables the tab-bar entry and its page.
+            self.tab_widget.setTabEnabled(self.tab_widget.indexOf(tab), not self._error and not pending)
         self.folder_note.setVisible(pending)
 
     # -- saving --------------------------------------------------------------

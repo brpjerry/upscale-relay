@@ -739,50 +739,68 @@ class ServerTab(QWidget):
 
     def save(self) -> TabSaveReport:
         report = TabSaveReport()
-        s = self._settings
-        if self._service:
-            s.load()  # options added by hand while the window was open survive
-            if s.error:
-                report.skipped.append(f"Server settings: {s.error}")
-                return report
         values = self._values()
-        s.ep = values["ep"]
-        s.port = values["port"]
-        s.library_dirs = values["library_dirs"]
-        s.mdns = values["mdns"]
-        if self._service:
-            try:
-                s.save()
-            except OSError as err:
-                report.skipped.append(f"Server settings: could not save {s.path}: {err}")
+        if self._without_autostart(values) != self._without_autostart(self._baseline):
+            if not self._save_settings(values, report):
                 return report
-            self._loading = True
-            try:
-                self.models_edit.setText(str(s.models_dir))  # the unit's, maybe edited by hand
-            finally:
-                self._loading = False
-        else:
-            s.models_dir = values["models_dir"]
-            s.file_logging = values["file_logging"]
-        report.saved.append("Saved server settings")
+            report.saved.append("Saved server settings")
         # Linux: only a change made here, since the desktop may have disabled
         # the entry while the window was open. Windows: on every save of this
         # tab, as before, so a save from a moved or upgraded copy re-registers
         # its own path (a disabled Startup entry lives in a separate key the
         # Run value keeps).
         wanted = self.autostart_check.isChecked()
-        if autostart.is_supported() and (wanted != self._autostart_loaded or sys.platform == "win32"):
+        changed = wanted != self._autostart_loaded
+        if autostart.is_supported() and (changed or sys.platform == "win32"):
             try:
                 autostart.set_enabled(wanted)
-                self._autostart_loaded = wanted
             except OSError as err:
                 log.warning("could not update autostart: %r", err)
                 report.skipped.append(f"{autostart.sign_in_label()}: {err}")
+            else:
+                self._autostart_loaded = wanted
+                if changed:
+                    report.saved.append(
+                        f"{'Turned on' if wanted else 'Turned off'} {autostart.sign_in_label()}"
+                    )
         self._baseline = self._values()
-        if autostart.is_supported() and wanted != self._autostart_loaded:
-            self._baseline["autostart"] = self._autostart_loaded  # still pending
+        if autostart.is_supported():
+            self._baseline["autostart"] = self._autostart_loaded  # pending if it failed
         self.changed.emit()
         return report
+
+    def _save_settings(self, values: dict, report: TabSaveReport) -> bool:
+        """Write the form's server settings; False (with why in ``report``) if not."""
+        s = self._settings
+        if self._service:
+            s.load()  # options added by hand while the window was open survive
+            if s.error:
+                report.skipped.append(f"Server settings: {s.error}")
+                return False
+        s.ep = values["ep"]
+        s.port = values["port"]
+        s.library_dirs = values["library_dirs"]
+        s.mdns = values["mdns"]
+        if not self._service:
+            s.models_dir = values["models_dir"]
+            s.file_logging = values["file_logging"]
+            return True
+        try:
+            s.save()
+        except OSError as err:
+            s.load()  # the tray shows the values server.env really holds
+            report.skipped.append(f"Server settings: could not save {s.path}: {err}")
+            return False
+        self._loading = True
+        try:
+            self.models_edit.setText(str(s.models_dir))  # the unit's, maybe edited by hand
+        finally:
+            self._loading = False
+        return True
+
+    @staticmethod
+    def _without_autostart(values: dict | None) -> dict:
+        return {key: value for key, value in (values or {}).items() if key != "autostart"}
 
     # -- the form --------------------------------------------------------------
 

@@ -17,7 +17,7 @@ pytest.importorskip("qasync")
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QSystemTrayIcon
 
 from relay_server import autostart
-from relay_server.config_window import FOLDER_PENDING_NOTE, ConfigWindow
+from relay_server.config_window import FOLDER_PENDING_NOTE, FOLDER_SWITCH_DROPPED, ConfigWindow
 from relay_server.gui_settings import ServerSettings
 from relay_server.tray import ServerTab, TrayApp
 from relay_server.user_service import ServiceSettings, parse_args_value, replace_args_value
@@ -230,8 +230,12 @@ def test_unsaved_models_folder_disables_presets_and_auto_until_saved(tray, setti
 
     window.server_tab.models_edit.setText(str(other))
     assert not window.presets_tab.isEnabled() and not window.auto_tab.isEnabled()
+    assert not window.tab_widget.isTabEnabled(1) and not window.tab_widget.isTabEnabled(2)
     assert window.folder_note.isVisibleTo(window)
     assert window.folder_note.text() == FOLDER_PENDING_NOTE == "Save to switch to the new models folder."
+    # An emptied field is an unsaved change as well.
+    window.server_tab.models_edit.setText("")
+    assert not window.presets_tab.isEnabled() and window.folder_note.isVisibleTo(window)
     # Typing the saved folder back is no change: the tabs come back.
     window.server_tab.models_edit.setText(str(models))
     assert window.presets_tab.isEnabled() and not window.folder_note.isVisibleTo(window)
@@ -241,6 +245,7 @@ def test_unsaved_models_folder_disables_presets_and_auto_until_saved(tray, setti
     assert settings.models_dir == str(other)
     assert window.models_dir == str(other)
     assert window.presets_tab.isEnabled() and window.auto_tab.isEnabled()
+    assert window.tab_widget.isTabEnabled(1) and window.tab_widget.isTabEnabled(2)
     assert not window.folder_note.isVisibleTo(window)
     assert window.presets_tab.preset_names() == ["Anime", "There"]
     assert [row.combo.currentText() for row in window.auto_tab.rows] == ["There"]
@@ -319,8 +324,64 @@ def test_a_server_tab_save_failure_does_not_block_the_folder_tabs(app, tmp_path,
         assert saved == [True]
         assert _read(models / "Anime.multi.json")["description"] == "written"
         assert "--port" not in env_file.read_text()
+        assert settings.port == 8590  # the tray keeps showing what server.env holds
         assert window.server_tab.has_changes()
         assert f"Server settings: could not save {env_file}: read-only" in window.result_label.text()
     finally:
         window.release()
         window.deleteLater()
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_folder_switch_reports_folder_tab_edits_it_could_not_save(tray, settings, models, tmp_path):
+    other = _models(tmp_path / "other-models")
+    tray.open_config()
+    window = tray.config_window
+    _select_preset(window, "Anime")
+    _type(window.presets_tab.name_edit, "2x_Up")  # clashes with a model: cannot be saved
+    window.server_tab.models_edit.setText(str(other))
+    assert _save(window)
+    assert window.models_dir == str(other)
+    assert not window.presets_tab.has_changes()
+    result = window.result_label.text()
+    assert "2x_Up: the name clashes with the model 2x_Up" in result
+    assert result.endswith(FOLDER_SWITCH_DROPPED)
+    assert (models / "Anime.multi.json").exists() and not (models / "2x_Up.multi.json").exists()
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_failed_sign_in_switch_alone_writes_nothing_and_restarts_nothing(tray, settings, monkeypatch):
+    monkeypatch.setattr(autostart, "is_supported", lambda: True)
+    monkeypatch.setattr(autostart, "is_enabled", lambda: False)
+
+    def refuse(_enabled):
+        raise PermissionError("read-only autostart folder")
+
+    monkeypatch.setattr(autostart, "set_enabled", refuse)
+    tray.open_config()
+    window = tray.config_window
+    window.server_tab.autostart_check.setChecked(True)
+    writes = []
+    monkeypatch.setattr(ServerSettings, "port", property(
+        ServerSettings.port.fget, lambda self, value: writes.append(value)))
+    assert not _save(window)
+    assert writes == [] and tray.restarts == []
+    assert "Saved" not in window.result_label.text()
+    assert "read-only autostart folder" in window.result_label.text()
+    assert window.server_tab.has_changes()  # still pending, still marked
+
+
+# Bugs caught: 0, False positives: 0
+def test_only_a_changed_logging_preference_reconfigures_the_log(tray, settings, monkeypatch):
+    calls = []
+    monkeypatch.setattr("relay_server.tray.configure_file_logging", lambda on: calls.append(on))
+    tray.open_config()
+    window = tray.config_window
+    _select_preset(window, "Anime")
+    _type(window.presets_tab.description_edit, "edited")
+    assert _save(window)
+    assert calls == []
+    window.server_tab.logging_check.setChecked(True)
+    assert _save(window)
+    assert calls == [True]
+    assert tray.restarts == [True, True]
