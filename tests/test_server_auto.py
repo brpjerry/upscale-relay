@@ -93,8 +93,8 @@ def test_capabilities_advertise_auto_first_only_for_a_valid_config(models, caplo
         if r.levelno >= logging.WARNING and r.getMessage().startswith("Auto disabled")
     ]
     if case == "valid":
-        # No scale_factor and no multi: Android shows bare "Auto"; first: both
-        # clients default to it.
+        # No scale_factor and no multi: Android shows bare "Auto". First: the
+        # entry clients fall back to when they have no usable saved model.
         assert caps["models"][0] == {"name": "Auto", "auto": True}
         assert names.count("Auto") == 1
         assert status["models"][0] == "Auto"
@@ -154,15 +154,25 @@ class _StageRecorder:
 
 # Bugs caught: 0, False positives: 0
 @pytest.mark.parametrize(
-    ("display", "source", "range_max", "range_model", "expected"),
+    ("display", "source", "fit_mode", "sar", "range_max", "range_model", "expected", "out"),
     [
-        ((1920, 1080), (640, 360), 479, "SD_ABC", ["A", "B"]),
-        ((2560, 1440), (1920, 1080), 1440, "FH", ["F", "H"]),
-        ((1280, 720), (1920, 1080), 1440, "FH", ["H"]),
+        ((1920, 1080), (640, 360), "fit", 1, 479, "SD_ABC", ["A", "B"], (1920, 1080)),
+        ((2560, 1440), (1920, 1080), "fit", 1, 1440, "FH", ["F", "H"], (2560, 1440)),
+        ((1280, 720), (1920, 1080), "fit", 1, 1440, "FH", ["H"], (1280, 720)),
+        # The output is 2-pixel aligned: an odd display one pixel larger
+        # than the source enlarges nothing, so the 2x stage is not run.
+        ((1921, 1081), (1920, 1080), "fit", 1, 1440, "FH", ["H"], (1920, 1080)),
+        # A scope source fills a 16:9 screen only in cover mode.
+        ((1920, 1080), (1920, 800), "cover", 1, 1440, "FH", ["F", "H"], (1920, 1080)),
+        ((1920, 1080), (1920, 800), "fit", 1, 1440, "FH", ["H"], (1920, 800)),
+        # Anamorphic 16:9 DVD: after D it displays 1707 wide, past 1600 (at
+        # square pixels, 1440 wide, E would still run).
+        ((1600, 1080), (720, 480), "fit", Fraction(32, 27), 720, "HD_DE", ["D"], (1600, 900)),
+        ((1600, 1080), (720, 480), "fit", 1, 720, "HD_DE", ["D", "E"], (1600, 1066)),
     ],
 )
 def test_auto_pipeline_runs_the_trimmed_chain_of_the_source_range(
-    models, monkeypatch, display, source, range_max, range_model, expected,
+    models, monkeypatch, display, source, fit_mode, sar, range_max, range_model, expected, out,
 ):
     # The production TensorRT path, with the worker replaced: no ONNX Runtime.
     monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(
@@ -175,8 +185,9 @@ def test_auto_pipeline_runs_the_trimmed_chain_of_the_source_range(
 
     w, h = source
     p = Pipeline(
-        VideoConfig("h264", None, w, h, Fraction(1, 1000)),
-        None, "lossless-ffv1", display, lambda _: None, lambda _: None, auto=auto,
+        VideoConfig("h264", None, w, h, Fraction(1, 1000), sample_aspect_ratio=Fraction(sar)),
+        None, "lossless-ffv1", display, lambda _: None, lambda _: None,
+        fit_mode=fit_mode, auto=auto,
     )
     try:
         assert p.auto == {"range_max_height": range_max, "model": range_model}
@@ -184,7 +195,7 @@ def test_auto_pipeline_runs_the_trimmed_chain_of_the_source_range(
         assert [s.model_path.stem for s in p.upscaler.stages] == expected
         assert p.upscaler.model_path == info[range_model]["path"]
         assert p.model_skipped_by_bounds is False
-        assert (p.out_w, p.out_h) == display
+        assert (p.out_w, p.out_h) == out
     finally:
         p.close()
 

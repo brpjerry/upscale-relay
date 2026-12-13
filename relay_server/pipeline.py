@@ -532,9 +532,11 @@ class Pipeline:
             if auto is not None:
                 # Auto (model_path is unused): the range for this source names
                 # the model, whose chain is trimmed to what the display needs.
+                # The output is 2-pixel aligned, so trim to the aligned size: a
+                # 1921x1081 display enlarges a 1920x1080 frame no further.
                 selection = select_auto_chain(
                     auto.config, auto.model_paths, video.width, video.height,
-                    display, fit_mode, video.sample_aspect_ratio,
+                    aligned_target_dimensions(*display), fit_mode, video.sample_aspect_ratio,
                 )
                 self.auto = {
                     "range_max_height": selection.range.max_height,
