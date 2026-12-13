@@ -1,4 +1,4 @@
-"""Offscreen coverage for the tray's "Presets & Auto" window (Presets tab)."""
+"""Offscreen coverage for the Presets tab of the tray's Configure window."""
 
 from __future__ import annotations
 
@@ -19,8 +19,9 @@ from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
 
 from relay_server import autostart
 from relay_server.gui_settings import ServerSettings
-from relay_server.presets_window import RESTART_NOTE, PresetsWindow, TabSaveReport
-from relay_server.tray import TrayApp
+from relay_server.config_window import RESTART_NOTE, ConfigWindow
+from relay_server.presets_window import TabSaveReport
+from relay_server.tray import ServerTab, TrayApp
 from relay_server.user_service import ServiceSettings, replace_args_value
 from upscale_cli.preset_store import DEFAULT
 
@@ -35,11 +36,12 @@ CLEAN1 = "1x_Clean.onnx"
 def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("UPSCALE_RELAY_LOCK_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("RELAY_GUI_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setattr(autostart, "is_supported", lambda: False)
 
     # The window must never open a nested modal loop (CLAUDE.md hard rule).
     def no_modal(*_args, **_kwargs):
-        raise AssertionError("modal exec() from the presets window")
+        raise AssertionError("modal exec() from the Configure window")
 
     monkeypatch.setattr(QDialog, "exec", no_modal)
     monkeypatch.setattr(QMessageBox, "exec", no_modal)
@@ -79,10 +81,15 @@ def _snapshot(folder: Path) -> dict[str, bytes]:
     return {path.name: path.read_bytes() for path in sorted(folder.iterdir()) if path.is_file()}
 
 
-def _window(settings) -> PresetsWindow:
-    window = PresetsWindow(settings)
+def _config_window(settings) -> ConfigWindow:
+    return ConfigWindow(settings, ServerTab(settings))
+
+
+def _window(settings) -> ConfigWindow:
+    window = _config_window(settings)
     window.reload()
     window.show()
+    window.tab_widget.setCurrentWidget(window.presets_tab)  # Server is the first tab
     return window
 
 
@@ -92,17 +99,17 @@ def _type(edit, text: str) -> None:
     edit.textEdited.emit(text)
 
 
-def _select(window: PresetsWindow, name: str) -> None:
+def _select(window: ConfigWindow, name: str) -> None:
     tab = window.presets_tab
     tab.preset_list.setCurrentRow(tab.preset_names().index(name))
 
 
-def _list_texts(window: PresetsWindow) -> list[str]:
+def _list_texts(window: ConfigWindow) -> list[str]:
     widget = window.presets_tab.preset_list
     return [widget.item(row).text() for row in range(widget.count())]
 
 
-def _add_stage(window: PresetsWindow, model: str) -> None:
+def _add_stage(window: ConfigWindow, model: str) -> None:
     tab = window.presets_tab
     tab.add_stage_button.click()
     editor = tab.stage_editor
@@ -121,7 +128,7 @@ def _tray_with_restarts(app, settings, monkeypatch):
     return tray, restarts
 
 
-def _close(window: PresetsWindow) -> None:
+def _close(window: ConfigWindow) -> None:
     window.release()
     window.close()
     window.deleteLater()
@@ -164,8 +171,8 @@ def test_new_preset_is_written_only_at_save(app, settings, models, monkeypatch):
     tray, restarts = _tray_with_restarts(app, settings, monkeypatch)
 
     async def scenario():
-        tray.open_presets()
-        window = tray.presets_window
+        tray.open_config()
+        window = tray.config_window
         tab = window.presets_tab
         tab.new_button.click()
         _type(tab.name_edit, "Fresh")
@@ -259,8 +266,8 @@ def test_partial_save_writes_valid_items_and_marks_invalid_ones(app, settings, m
     tray, restarts = _tray_with_restarts(app, settings, monkeypatch)
 
     async def scenario():
-        tray.open_presets()
-        window = tray.presets_window
+        tray.open_config()
+        window = tray.config_window
         tab = window.presets_tab
         _select(window, "Valid")
         _type(tab.description_edit, "saved")
@@ -298,8 +305,8 @@ def test_save_with_nothing_edited_writes_nothing_and_does_not_restart(app, setti
     tray, restarts = _tray_with_restarts(app, settings, monkeypatch)
 
     async def scenario():
-        tray.open_presets()
-        window = tray.presets_window
+        tray.open_config()
+        window = tray.config_window
         # Selecting and re-selecting without changes is not an edit.
         _select(window, "A")
         assert not window.save()
@@ -328,8 +335,8 @@ def test_service_mode_edits_the_units_models_folder(app, tmp_path, models):
     tray = TrayApp(ServiceSettings(env_file), service)
 
     async def scenario():
-        tray.open_presets()
-        window = tray.presets_window
+        tray.open_config()
+        window = tray.config_window
         assert window.models_dir == str(models)
         assert window.presets_tab.preset_names() == ["Unit"]
         _select(window, "Unit")
@@ -352,13 +359,14 @@ def test_service_mode_edits_the_units_models_folder(app, tmp_path, models):
 def test_unreadable_server_env_blocks_saving(app, tmp_path):
     env_file = tmp_path / "server.env"
     env_file.write_text('RELAY_SERVER_ARGS=--models-dir "/unbalanced\n')
-    window = PresetsWindow(ServiceSettings(env_file))
+    window = _config_window(ServiceSettings(env_file))
     try:
         window.reload()
         assert not window.save_button.isEnabled()
         assert str(env_file) in window.error_label.text()
         # Nothing to edit on a folder that may not be the unit's.
-        assert not window.tab_widget.isEnabled()
+        assert not window.presets_tab.isEnabled()
+        assert not window.auto_tab.isEnabled()
     finally:
         _close(window)
 
@@ -371,8 +379,8 @@ def test_closing_with_unsaved_changes_asks_inline_and_discards(app, settings, mo
     before = target.read_bytes()
     tray = TrayApp(settings)
     try:
-        tray.open_presets()
-        window = tray.presets_window
+        tray.open_config()
+        window = tray.config_window
         _select(window, "P")
         _type(window.presets_tab.description_edit, "unsaved")
 
@@ -388,8 +396,8 @@ def test_closing_with_unsaved_changes_asks_inline_and_discards(app, settings, mo
         assert not window.isVisible()
         assert target.read_bytes() == before
 
-        tray.open_presets()  # reopening rereads the folder: the edit is gone
-        assert tray.presets_window is window
+        tray.open_config()  # reopening rereads the folder: the edit is gone
+        assert tray.config_window is window
         assert not window.presets_tab.has_changes()
         _select(window, "P")
         assert window.presets_tab.description_edit.text() == ""
@@ -397,7 +405,7 @@ def test_closing_with_unsaved_changes_asks_inline_and_discards(app, settings, mo
         # A clean window closes at once; a quitting tray is never vetoed.
         window.close()
         assert not window.isVisible()
-        tray.open_presets()
+        tray.open_config()
         _select(window, "P")
         _type(window.presets_tab.description_edit, "again")
         quits = []
@@ -414,7 +422,7 @@ def test_closing_with_unsaved_changes_asks_inline_and_discards(app, settings, mo
         assert not window.isVisible()
         assert target.read_bytes() == before
     finally:
-        tray.presets_window.deleteLater()
+        tray.config_window.deleteLater()
         tray.tray.hide()
 
 
@@ -423,15 +431,15 @@ def test_reopening_an_open_window_keeps_its_edits(app, settings, models):
     _write(models / "P.multi.json", {"stages": [{"model": UP2}]})
     tray = TrayApp(settings)
     try:
-        tray.open_presets()
-        window = tray.presets_window
+        tray.open_config()
+        window = tray.config_window
         _select(window, "P")
         _type(window.presets_tab.description_edit, "in progress")
-        tray.open_presets()
-        assert tray.presets_window is window
+        tray.open_config()
+        assert tray.config_window is window
         assert window.presets_tab.has_changes()
     finally:
-        _close(tray.presets_window)
+        _close(tray.config_window)
         tray.tray.hide()
 
 
@@ -504,8 +512,8 @@ def test_save_is_disabled_while_the_server_restarts(app, settings, models):
     _write(models / "P.multi.json", {"stages": [{"model": UP2}]})
     tray = TrayApp(settings)
     try:
-        tray.open_presets()
-        window = tray.presets_window
+        tray.open_config()
+        window = tray.config_window
         tray._set_status("Restarting server…", busy=True)
         assert not window.save_button.isEnabled()
         _select(window, "P")
@@ -515,12 +523,12 @@ def test_save_is_disabled_while_the_server_restarts(app, settings, models):
         tray._set_status("Running")
         assert window.save_button.isEnabled()
     finally:
-        _close(tray.presets_window)
+        _close(tray.config_window)
         tray.tray.hide()
 
 
 class _ExtraTab(QWidget):
-    """A second tab (as the Auto tab will be) on the shared save path."""
+    """Another models-folder tab on the shared save path."""
 
     changed = Signal()
 
@@ -563,9 +571,11 @@ def test_another_tab_joins_the_single_save_and_restart(app, settings, models, mo
     window.saved.connect(lambda: saved.append(True))
     try:
         extra = _ExtraTab(order, writes=True)
-        window.add_tab(extra, "Auto")
+        window.add_tab(extra, "Extra")
         assert extra.reloaded == [str(models)]
-        assert window.tab_widget.count() == 2
+        assert [window.tab_widget.tabText(i) for i in range(window.tab_widget.count())] == [
+            "Server", "Presets", "Auto", "Extra",
+        ]
         # Only the other tab has changes: it alone saves, and the server restarts.
         extra.pending = True
         assert window.has_changes()
@@ -605,7 +615,7 @@ def test_limit_field_round_trips_three_states(app):
         edit.deleteLater()
 
 
-# Bugs caught: 0, False positives: 0
+# Bugs caught: 0, False positives: 1
 def test_an_open_stage_editor_is_never_dropped_by_save_or_close(app, settings, models):
     _write(models / "Edited.multi.json", {"stages": [{"model": UP2}]})
     target = _write(models / "Other.multi.json", {"stages": [{"model": UP2}]})
@@ -644,40 +654,42 @@ def test_an_open_stage_editor_is_never_dropped_by_save_or_close(app, settings, m
 
 
 # Bugs caught: 0, False positives: 0
-def test_a_clean_open_window_follows_a_new_models_folder(app, settings, models, tmp_path, monkeypatch):
+def test_saving_a_new_models_folder_saves_pending_presets_first_then_follows(
+    app, settings, models, tmp_path, monkeypatch,
+):
+    # Migrated from the separate window's "follow a new models folder" test:
+    # the folder is now edited in the same window, and one save writes the
+    # presets into the folder they were edited in before switching.
     other = tmp_path / "other-models"
     other.mkdir()
     (other / UP2).write_bytes(b"")
     _write(other / "There.multi.json", {"stages": [{"model": UP2}]})
     _write(models / "Here.multi.json", {"stages": [{"model": UP2}]})
-    tray = TrayApp(settings)
+    tray, restarts = _tray_with_restarts(app, settings, monkeypatch)
     monkeypatch.setattr("relay_server.tray.configure_file_logging", lambda enabled: None)
 
     async def scenario():
-        async def restart():
-            pass
-
-        monkeypatch.setattr(tray, "restart", restart)
-        tray.open_presets()
-        window = tray.presets_window
+        tray.open_config()
+        window = tray.config_window
         assert window.presets_tab.preset_names() == ["Here"]
-        settings.models_dir = str(other)
-        tray._settings_applied()
-        assert window.models_dir == str(other)
-        assert window.presets_tab.preset_names() == ["There"]
-        # Pending edits are kept: the window stays on its folder, which it names.
-        _select(window, "There")
+        _select(window, "Here")
         _type(window.presets_tab.description_edit, "pending")
-        settings.models_dir = str(models)
-        tray._settings_applied()
-        assert window.models_dir == str(other)
-        assert window.presets_tab.has_changes()
+        window.server_tab.models_edit.setText(str(other))
+        assert window.save()
         await asyncio.sleep(0)
+        assert window.models_dir == str(other)
+        assert window.folder_label.text() == f"Models folder: {other}"
+        assert window.presets_tab.preset_names() == ["There"]
+        assert window.presets_tab.isEnabled() and not window.has_changes()
+        return window
 
     try:
-        asyncio.run(scenario())
+        window = asyncio.run(scenario())
+        assert _read(models / "Here.multi.json")["description"] == "pending"
+        assert settings.models_dir == str(other)
+        assert restarts == [True]
     finally:
-        _close(tray.presets_window)
+        _close(tray.config_window)
         tray.tray.hide()
 
 

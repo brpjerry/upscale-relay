@@ -21,9 +21,9 @@ from PySide6.QtWidgets import QApplication
 from relay_server import autostart
 from relay_server.gui_settings import EP_CHOICES, ServerSettings, available_ep_choices
 from relay_server.tray import (
-    ConfigDialog,
     RuntimeSetupDialog,
     ServerController,
+    ServerTab,
     TrayApp,
     ensure_runtime_gui,
     make_icon,
@@ -37,8 +37,8 @@ _REAL_PLATFORM = sys.platform
 def isolated_autostart(monkeypatch, tmp_path):
     """Point every test at a private Run key and autostart folder.
 
-    ConfigDialog._on_apply() writes the autostart registration, so without
-    this the dialog tests would edit the user's real
+    ServerTab.save() writes the autostart registration, so without
+    this the Server tab tests would edit the user's real
     HKCU\\...\\CurrentVersion\\Run entry or ~/.config/autostart.
     """
     monkeypatch.setattr(autostart, "_RUN_KEY", _TEST_RUN_KEY)
@@ -56,8 +56,10 @@ def isolated_autostart(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def isolated_state_dir(monkeypatch, tmp_path):
-    """Keep server starts from creating the user's real server-id file."""
+    """Keep server starts from creating the user's real server-id file, and a
+    file-logging change from opening the real Documents log."""
     monkeypatch.setenv("UPSCALE_RELAY_LOCK_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("RELAY_GUI_LOG_DIR", str(tmp_path / "logs"))
 
 
 @pytest.fixture()
@@ -221,18 +223,20 @@ def test_autostart_registry_roundtrip():
 @pytest.mark.skipif(not autostart.is_supported(), reason="Windows and Linux only")
 def test_config_dialog_autostart_checkbox(app, settings):
     autostart.set_enabled(True)
-    dialog = ConfigDialog(settings)
+    tab = ServerTab(settings)
     try:
-        assert dialog.autostart_check.isChecked()
-        dialog.autostart_check.setChecked(False)
-        dialog._on_apply()
+        assert tab.autostart_check.isChecked()
+        tab.autostart_check.setChecked(False)
+        assert tab.has_changes()
+        tab.save()
         assert autostart.is_enabled() is False
 
-        dialog.autostart_check.setChecked(True)
-        dialog._on_apply()
+        tab.autostart_check.setChecked(True)
+        tab.save()
         assert autostart.is_enabled() is True
+        assert not tab.has_changes()
     finally:
-        dialog.deleteLater()
+        tab.deleteLater()
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="XDG autostart")
@@ -337,22 +341,22 @@ def test_linux_sign_in_without_runtime_starts_passthrough_unasked(app, monkeypat
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="XDG autostart")
 def test_apply_keeps_an_entry_disabled_while_the_pane_was_open(app, settings, tmp_path):
     autostart.set_enabled(True)
-    dialog = ConfigDialog(settings)
+    tab = ServerTab(settings)
     try:
-        assert dialog.autostart_check.isChecked()
+        assert tab.autostart_check.isChecked()
         entry = tmp_path / "config" / "autostart" / "upscale-relay-server.desktop"
         entry.write_text(entry.read_text() + "Hidden=true\n")  # a startup-apps manager
-        dialog.port_spin.setValue(dialog.port_spin.value() + 1)  # an unrelated change
-        dialog._on_apply()
+        tab.port_spin.setValue(tab.port_spin.value() + 1)  # an unrelated change
+        tab.save()
         assert autostart.is_enabled() is False
         assert "Hidden=true" in entry.read_text()
     finally:
-        dialog.deleteLater()
+        tab.deleteLater()
 
 
 # Bugs caught: 0, False positives: 0
 def test_unchanged_autostart_is_rewritten_only_on_windows(app, settings, monkeypatch):
-    # Windows: an Apply from a moved or upgraded copy must re-register its own
+    # Windows: a save from a moved or upgraded copy must re-register its own
     # path. Linux: an unchanged switch must leave the desktop's entry alone.
     writes = []
     monkeypatch.setattr(autostart, "is_supported", lambda: True)
@@ -360,13 +364,14 @@ def test_unchanged_autostart_is_rewritten_only_on_windows(app, settings, monkeyp
     monkeypatch.setattr(autostart, "set_enabled", writes.append)
     for platform, expected in (("win32", [True]), ("linux", [])):
         writes.clear()
-        dialog = ConfigDialog(settings)
+        tab = ServerTab(settings)
         try:
             monkeypatch.setattr(sys, "platform", platform)
-            dialog._on_apply()
+            tab.port_spin.setValue(tab.port_spin.value() + 1)  # the tab saves only edits
+            tab.save()
         finally:
             monkeypatch.setattr(sys, "platform", _REAL_PLATFORM)
-            dialog.deleteLater()
+            tab.deleteLater()
         assert writes == expected, platform
 
 
@@ -588,31 +593,33 @@ def test_config_dialog_load_and_apply_persists(app, settings):
     settings.port = 8600
     settings.library_dirs = ["C:/lib", "D:/shows"]
 
-    dialog = ConfigDialog(settings)
+    tab = ServerTab(settings)
     try:
-        assert dialog.ep_combo.currentText() == provider
-        assert dialog.port_spin.value() == 8600
+        assert tab.ep_combo.currentText() == provider
+        assert tab.port_spin.value() == 8600
         assert [
-            dialog.library_list.item(index).text()
-            for index in range(dialog.library_list.count())
+            tab.library_list.item(index).text()
+            for index in range(tab.library_list.count())
         ] == ["C:/lib", "D:/shows"]
-        assert dialog.logging_check.isChecked()
+        assert tab.logging_check.isChecked()
+        assert not tab.has_changes()
 
-        applied = []
-        dialog.applied.connect(lambda: applied.append(True))
         applied_provider = next(
             (choice for choice in available_ep_choices() if choice != provider),
             provider,
         )
-        dialog.ep_combo.setCurrentText(applied_provider)
-        dialog.port_spin.setValue(8700)
-        dialog.library_list.clear()
-        dialog.library_list.addItems(["C:/other", "E:/movies"])
-        dialog.models_edit.setText("C:/models")
-        dialog.logging_check.setChecked(False)
-        dialog._on_apply()
+        tab.ep_combo.setCurrentText(applied_provider)
+        tab.port_spin.setValue(8700)
+        tab.library_list.clear()
+        tab.library_list.addItems(["C:/other", "E:/movies"])
+        tab.models_edit.setText("C:/models")
+        tab.logging_check.setChecked(False)
+        assert tab.models_dir_pending() == "C:/models"
+        # Nothing is written before the save.
+        assert ServerSettings(scope="test-server-tray").port == 8600
+        assert tab.save().saved == ["Saved server settings"]
+        assert not tab.has_changes() and tab.models_dir_pending() is None
 
-        assert applied == [True]
         fresh = ServerSettings(scope="test-server-tray")
         assert fresh.ep == applied_provider
         assert fresh.port == 8700
@@ -620,31 +627,32 @@ def test_config_dialog_load_and_apply_persists(app, settings):
         assert fresh.models_dir == "C:/models"
         assert fresh.file_logging is False
     finally:
-        dialog.deleteLater()
+        tab.deleteLater()
 
 
 def test_config_dialog_adds_and_removes_library_folders(app, settings, monkeypatch):
-    dialog = ConfigDialog(settings)
+    tab = ServerTab(settings)
     try:
         choices = iter(["C:/movies", "D:/shows", "C:/movies"])
         monkeypatch.setattr(
             "relay_server.tray.QFileDialog.getExistingDirectory",
             lambda *_args: next(choices),
         )
-        dialog._add_library_folder()
-        dialog._add_library_folder()
-        dialog._add_library_folder()  # duplicate is ignored
+        tab._add_library_folder()
+        tab._add_library_folder()
+        tab._add_library_folder()  # duplicate is ignored
         assert [
-            dialog.library_list.item(index).text()
-            for index in range(dialog.library_list.count())
+            tab.library_list.item(index).text()
+            for index in range(tab.library_list.count())
         ] == ["C:/movies", "D:/shows"]
+        assert tab.has_changes()
 
-        dialog.library_list.item(0).setSelected(True)
-        dialog._remove_library_folders()
-        assert dialog.library_list.count() == 1
-        assert dialog.library_list.item(0).text() == "D:/shows"
+        tab.library_list.item(0).setSelected(True)
+        tab._remove_library_folders()
+        assert tab.library_list.count() == 1
+        assert tab.library_list.item(0).text() == "D:/shows"
     finally:
-        dialog.deleteLater()
+        tab.deleteLater()
 
 
 def test_controller_start_stop_binds_and_releases_port(app, settings, tmp_path):
@@ -782,53 +790,91 @@ def test_tray_gui_needs_only_qt_essentials_and_no_mpv():
 
 
 def test_config_status_drives_dot_and_spinner(app, settings):
-    dialog = ConfigDialog(settings)
+    tab = ServerTab(settings)
     try:
-        dialog.show()
-        dialog.set_server_status("Restarting server…", "", True)
-        assert dialog.busy_spinner.isVisible()
-        assert dialog.status_dot._color == "warn"
-        dialog.set_server_status("Running", "", False)
-        assert not dialog.busy_spinner.isVisible()
-        assert dialog.status_dot._color == "good"
-        dialog.set_server_status("Could not start: port unavailable", "", False)
-        assert dialog.status_dot._color == "bad"
+        tab.show()
+        tab.set_server_status("Restarting server…", "", True)
+        assert tab.busy_spinner.isVisible()
+        assert tab.status_dot._color == "warn"
+        tab.set_server_status("Running", "", False)
+        assert not tab.busy_spinner.isVisible()
+        assert tab.status_dot._color == "good"
+        tab.set_server_status("Could not start: port unavailable", "", False)
+        assert tab.status_dot._color == "bad"
     finally:
-        dialog.close()
-        dialog.deleteLater()
+        tab.close()
+        tab.deleteLater()
 
 
-def test_theme_keeps_server_rules_across_a_scheme_switch(app):
+# Bugs caught: 0, False positives: 0
+def test_server_gui_uses_the_oled_palette_whatever_the_system_scheme(app, settings):
+    # Migrated from the scheme-switch test: the server GUI no longer follows
+    # the system light/dark setting; it always installs the OLED palette.
+    from PySide6.QtGui import QColor, QImage, QPalette
     from desktop_client import theme
-    from relay_server.tray import _STYLE_MARK, apply_theme
+    from relay_server.config_window import ConfigWindow
+    from relay_server.tray import apply_theme
 
+    previous_accent, system_dark = theme.accent_source(), theme.system_dark
+    theme.system_dark = lambda _app: False  # a light desktop
+    window = None
     try:
-        apply_theme(app)
-        apply_theme(app)
-        assert app.styleSheet().count(_STYLE_MARK) == 1
-        theme.apply_theme(app, "light" if theme.current().dark else "dark")
-        assert _STYLE_MARK not in app.styleSheet()
+        applied = apply_theme(app)
+        palette = app.palette()
+        assert palette.color(QPalette.Window) == QColor("#000000")
+        assert palette.color(QPalette.Highlight) == QColor("#e9a2a1")
+        assert palette.color(QPalette.HighlightedText) == QColor("#000000")
+        assert palette.color(QPalette.WindowText) == QColor("#e8e8e8")
+        assert palette.color(QPalette.Text) == QColor("#e8e8e8")
+        # Custom-painted widgets (status dot, switches) read the same palette.
+        assert theme.current() is applied
+        assert (applied.good, applied.warn, applied.bad) == ("#7bd88f", "#f0b072", "#f07178")
+        sheet = app.styleSheet()
+        assert "#7a3639" in sheet  # focus rings use border_focus
+        assert "rgba(233, 162, 161, 14%)" in sheet  # hover: accent at alpha 0.14
+
+        # Rendered: true black behind the window, salmon Save with black text.
+        window = ConfigWindow(settings, ServerTab(settings))
+        window.reload()
+        window.show()
+        app.processEvents()  # synchronous test, outside coroutine context
+        image = window.grab().toImage().convertToFormat(QImage.Format_ARGB32)
+        assert image.pixelColor(2, 2).name() == "#000000"
+        button = window.save_button
+        corner = button.mapTo(window, button.rect().topLeft())
+        assert image.pixelColor(corner.x() + 6, corner.y() + button.height() // 2).name() == "#e9a2a1"
     finally:
-        apply_theme(app)
-    assert app.styleSheet().count(_STYLE_MARK) == 1
+        if window is not None:
+            window.release()
+            window.close()
+            window.deleteLater()
+        theme.system_dark = system_dark
+        theme.apply_theme(app, "auto", previous_accent)  # what other tests expect
 
 
 def test_config_port_reserves_media_port_and_explains_restart(app, settings):
-    dialog = ConfigDialog(settings)
+    from relay_server.config_window import RESTART_NOTE, ConfigWindow
+
+    window = ConfigWindow(settings, ServerTab(settings))
     try:
-        dialog.port_spin.setValue(65535)
-        assert dialog.port_spin.value() == 65534
-        assert dialog.apply_button.text() == "Apply and restart"
-        dialog.set_server_status("Restarting server…", "Control localhost:8590 · Media localhost:8591", True)
-        assert not dialog.apply_button.isEnabled()
-        assert "8591" in dialog.address_label.text()
+        window.reload()
+        tab = window.server_tab
+        tab.port_spin.setValue(65535)
+        assert tab.port_spin.value() == 65534
+        assert window.save_button.text() == "Save and restart"
+        assert RESTART_NOTE == "Saving restarts the server and disconnects active playback."
+        window.set_server_status("Restarting server…", "Control localhost:8590 · Media localhost:8591", True)
+        assert not window.save_button.isEnabled()
+        assert "8591" in tab.address_label.text()
     finally:
-        dialog.deleteLater()
+        window.release()
+        window.deleteLater()
 
 
 def test_tray_persists_failure_and_disables_restart_while_busy(app, settings, monkeypatch):
     tray = TrayApp(settings)
     tray.open_config()
+    window = tray.config_window
 
     async def scenario():
         entered, finish = asyncio.Event(), asyncio.Event()
@@ -843,22 +889,22 @@ def test_tray_persists_failure_and_disables_restart_while_busy(app, settings, mo
         monkeypatch.setattr(tray.controller, "start", fail_start)
         task = asyncio.create_task(tray.restart())
         await entered.wait()
-        assert "Restarting" in tray.dialog.status_label.text()
-        assert not tray.dialog.apply_button.isEnabled()
+        assert "Restarting" in window.server_tab.status_label.text()
+        assert not window.save_button.isEnabled()
         assert not tray._restart_action.isEnabled()
         await tray.restart()
         assert len(attempts) == 1
         finish.set()
         await task
-        assert "port unavailable" in tray.dialog.status_label.text()
+        assert "port unavailable" in window.server_tab.status_label.text()
         assert "port unavailable" in tray.tray.toolTip()
-        assert tray.dialog.apply_button.isEnabled()
+        assert window.save_button.isEnabled()
         assert tray._restart_action.isEnabled()
 
     try:
         asyncio.run(scenario())
     finally:
-        tray.dialog.close()
+        window.close()
         tray.tray.hide()
 
 
