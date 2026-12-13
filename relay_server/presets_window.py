@@ -477,14 +477,14 @@ class PresetsTab(QWidget):
         return [item.name for item in self.items]
 
     def usable_preset_names(self) -> list[str]:
-        """In-memory presets the server could run as they stand: a valid file
-        or draft, named, with every stage model present (the Auto tab's
-        choices)."""
+        """In-memory presets the server could run as they stand: savable,
+        with every stage model present (the Auto tab's choices)."""
         if self.store is None:
             return []
         return [
             item.name for item in self.items
-            if item.draft is not None and item.name and item.draft.stages
+            if item.draft is not None
+            and not self.store.validate(item.draft, other_presets=self._other_names(item))
             and not self.store.missing_models(item.draft)
         ]
 

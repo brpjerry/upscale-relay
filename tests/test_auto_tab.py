@@ -20,7 +20,7 @@ from relay_server import autostart
 from relay_server.auto_tab import AutoTab
 from relay_server.gui_settings import ServerSettings
 from relay_server.tray import TrayApp
-from upscale_cli.auto_config import INVALID_MESSAGE
+from upscale_cli.auto_config import INVALID_MESSAGE, AutoRange
 
 UP2 = "2x_Up.onnx"
 UP4 = "4x_Big.onnx"
@@ -353,3 +353,51 @@ def test_presets_the_server_would_skip_are_not_offered(tray, models):
     assert tab.choices() == ["passthrough", "Anime", "1x_Clean", "2x_Up", "4x_Big"]
     assert _rows(tab) == [(479, "Partial (missing)"), (None, "Passthrough")]
     assert "uses 'Partial', which was not found" in tab.note_label.text()
+
+
+# Bugs caught: 0, False positives: 0
+def test_presets_and_models_the_server_rejects_are_not_offered(tray, models):
+    # chroma needs a 1x model: the server refuses this preset at startup.
+    _write(models / "Chroma2x.multi.json", {"stages": [{"model": UP2, "channels": "chroma"}]})
+    # The server reserves both names; passthrough is offered once, as itself.
+    (models / "Auto.onnx").write_bytes(b"")
+    (models / "passthrough.onnx").write_bytes(b"")
+    _write(models / "auto.json", {"ranges": [
+        {"max_height": 479, "model": "Anime"},
+        {"max_height": None, "model": "passthrough"},
+    ]})
+    tab = _auto_tab(tray)
+    assert tab.choices() == ["passthrough", "Anime", "1x_Clean", "2x_Up", "4x_Big"]
+    # A table using the rejected preset (it cannot be picked) is not written.
+    tab.ranges[0] = AutoRange(479, "Chroma2x")
+    assert not _save(tray)
+    assert _read(models / "auto.json")["ranges"][0]["model"] == "Anime"
+    assert "uses 'Chroma2x', which was not found" in tab.note_label.text()
+    # An unsaved draft the Presets tab cannot save is not offered.
+    presets = tray.presets_window.presets_tab
+    _select_preset(tray, "Anime")
+    _type(presets.name_edit, "Auto")
+    assert "Auto" not in tab.choices() and "Anime" not in tab.choices()
+
+
+# Bugs caught: 0, False positives: 0
+def test_fixing_the_presets_tab_replaces_a_stale_not_saved_note(tray, models):
+    tab = _auto_tab(tray)
+    presets = tray.presets_window.presets_tab
+    presets.new_button.click()
+    _type(presets.name_edit, "Fresh")
+    presets.add_stage_button.click()
+    presets.stage_editor.model_combo.setCurrentIndex(presets.stage_editor.model_combo.findData(UP4))
+    presets.stage_editor.ok_button.click()
+    tab.add_button.click()
+    _pick(tab, 0, "Fresh")
+    # An open stage edit holds the new preset back, so Auto cannot save either.
+    presets.add_stage_button.click()
+    assert not _save(tray)
+    assert not (models / "Fresh.multi.json").exists() and not (models / "auto.json").exists()
+    assert tab.note_label.text().startswith("Not saved: Auto disabled: the range up to 479 lines uses 'Fresh'")
+    # Closing the stage edit makes the table savable again; the note says so.
+    presets.stage_editor.cancel_button.click()
+    assert tab.note_label.isHidden()
+    assert _save(tray)
+    assert _read(models / "auto.json")["ranges"][0] == {"max_height": 479, "model": "Fresh"}

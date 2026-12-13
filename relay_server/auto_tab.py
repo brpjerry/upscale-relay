@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 
 from desktop_client.widgets import WheelGuard
 from upscale_cli.auto_config import (
+    AUTO_MODEL_NAME,
     INVALID_MESSAGE,
     PASSTHROUGH_MODEL_NAME,
     AutoConfig,
@@ -142,9 +143,9 @@ class AutoTab(QWidget):
 
         # Rows are rebuilt later; each new combo and spin box is guarded too.
         self._wheel_guard = WheelGuard(self, self.scroll.viewport())
-        presets_tab.presets_changed.connect(self._refresh_choices)
-        # Stage edits can fix or break a preset's models without renaming it.
-        presets_tab.changed.connect(self._refresh_choices)
+        # ``changed`` accompanies every ``presets_changed`` and also covers
+        # stage edits, which can make a preset usable or not without a rename.
+        presets_tab.changed.connect(self._presets_edited)
         self._rebuild_rows()
 
     # -- WindowTab -------------------------------------------------------------
@@ -223,16 +224,20 @@ class AutoTab(QWidget):
         return missing_model_messages(config, self.choices(), self.models_dir)
 
     def _scan_models(self) -> list[str]:
+        # The server reserves "Auto" and "passthrough" (offered separately).
+        stems = (path.stem for path in Path(self.models_dir).glob("*.onnx"))
         return sorted(
-            (path.stem for path in Path(self.models_dir).glob("*.onnx")), key=str.casefold,
+            (stem for stem in stems if stem not in (AUTO_MODEL_NAME, PASSTHROUGH_MODEL_NAME)),
+            key=str.casefold,
         )
 
     def _disk_available(self) -> set[str]:
         """Names the server would find in the folder now (``discover_models``:
-        models plus presets with every stage model present)."""
-        presets = PresetStore(self.models_dir).list_presets()
+        models plus presets that load with every stage model present)."""
+        store = PresetStore(self.models_dir)
         return set(self._model_names) | {
-            entry.name for entry in presets if entry.state is PresetState.OK
+            entry.name for entry in store.list_presets()
+            if entry.state is PresetState.OK and not store.validate(entry.draft)
         }
 
     def _next_bound(self) -> int | None:
@@ -271,6 +276,11 @@ class AutoTab(QWidget):
         if 0 <= index < len(self.ranges):
             self.ranges[index] = AutoRange(value, self.ranges[index].model)
             self._edited()
+
+    def _presets_edited(self) -> None:
+        # The last save's verdict depended on the presets; show the live one.
+        self._errors = ()
+        self._refresh_choices()
 
     def _model_edited(self, index: int, combo: QComboBox) -> None:
         name = combo.currentData()
