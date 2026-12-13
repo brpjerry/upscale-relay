@@ -22,6 +22,42 @@ To have the server choose a preset per source resolution, reference it from
 the Auto table (`auto.json` in the models directory; see
 `docs/SERVER_LINUX.md`), which clients select as "Auto".
 
+A preset whose `.onnx` files are not there yet is listed as `missing model:
+<file>`; the server skips it until the files appear.
+
+## Making and editing presets
+
+Presets and `auto.json` are meant to be written by tools, not edited by hand.
+Use the tray's **Presets & Auto…** window, or `upscale-cli` on a headless
+server (every command takes `--models-dir`, defaulting to
+`~/.local/share/upscale-relay/models` on Linux and `./models` elsewhere):
+
+```bash
+upscale-cli preset list                         # presets and their state
+upscale-cli preset show SD_Anime_Clean_Grain
+upscale-cli preset create My_Chain 1x_Clean 2x_Up --max-height 1080
+upscale-cli preset add-stage My_Chain 2x_HD.onnx --at 2 --max-height 1440
+upscale-cli preset edit-stage My_Chain 1 --channels chroma --source URL
+upscale-cli preset move-stage My_Chain 3 --to 1
+upscale-cli preset remove-stage My_Chain 2      # the last stage: use delete
+upscale-cli preset set My_Chain --description "..." --max-width none
+upscale-cli preset rename My_Chain Other_Name
+upscale-cli preset duplicate Other_Name Copy
+upscale-cli preset delete Copy                  # never deletes .onnx files
+
+upscale-cli auto show                           # the Auto table, enabled or why not
+upscale-cli auto set 479 My_Chain               # sources up to 479 lines
+upscale-cli auto set above passthrough
+upscale-cli auto unset 479
+upscale-cli auto clear                          # delete auto.json (Auto disabled)
+```
+
+Stage numbers start at 1 and limits take `default`, `none` or a number of
+lines. A command that would leave a file the server rejects (for example a
+stage model that does not exist, or `auto set` with a missing model) changes
+nothing and exits non-zero with the reason. Changes take effect when the server
+restarts; the commands never restart it.
+
 ## Resolution guards (`max_height`)
 
 Each stage (and the preset as a whole) supports an inclusive `max_height`
