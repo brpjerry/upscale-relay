@@ -287,13 +287,15 @@ def _model_usable(path: Path, *, chroma: bool = False) -> bool:
     return scale == 1 or not chroma
 
 
-def _available_models(store: PresetStore) -> set[str]:
-    """Names the server would advertise (``discover_models``), without writing sidecars.
+def _available_by_kind(store: PresetStore) -> tuple[set[str], set[str]]:
+    """Single models and presets the server would advertise (``discover_models``),
+    without writing sidecars.
 
     Presets also need every stage's sidecar readable and chroma stages on 1x
     models, as ``load_model_spec`` requires.
     """
-    names = {path.stem for path in store.models_dir.glob("*.onnx") if _model_usable(path)}
+    models = {path.stem for path in store.models_dir.glob("*.onnx") if _model_usable(path)}
+    presets = set()
     for entry in store.list_presets():
         if entry.state is not PresetState.OK:
             continue
@@ -301,8 +303,13 @@ def _available_models(store: PresetStore) -> set[str]:
             _model_usable(store.models_dir / stage.model, chroma=stage.channels == "chroma")
             for stage in entry.draft.stages
         ):
-            names.add(entry.name)
-    return names
+            presets.add(entry.name)
+    return models, presets
+
+
+def _available_models(store: PresetStore) -> set[str]:
+    models, presets = _available_by_kind(store)
+    return models | presets
 
 
 def _warn_auto(store: PresetStore) -> None:
@@ -346,7 +353,8 @@ def _preset_show(store: PresetStore, args: argparse.Namespace) -> None:
     if draft.description.strip():
         print(f"  description: {draft.description}")
     print(f"  max height:  {_limit_text(draft.max_height, f'default ({DEFAULT_MAX_HEIGHT})')}")
-    print(f"  max width:   {_limit_text(draft.max_width, 'default (16:9 of max height)')}")
+    width_default = "default (no limit)" if draft.max_height is None else "default (16:9 of max height)"
+    print(f"  max width:   {_limit_text(draft.max_width, width_default)}")
     print("  stages:")
     for number, stage in enumerate(draft.stages, start=1):
         limits = (
@@ -472,19 +480,28 @@ def _load_table(models_dir: Path) -> AutoConfig:
     return config if config is not None else AutoConfig()
 
 
-def _auto_model(name: str, available: set[str], store: PresetStore) -> str:
-    """The table name for ``name``; refuses a model the server would not find."""
+def _auto_model(name: str, models: set[str], presets: set[str], store: PresetStore) -> str:
+    """The table name for ``name``; refuses a model the server would not find.
+
+    A name ending in ``.onnx`` only matches a single model and one ending in
+    ``.multi.json`` only a preset; a bare name matches either.
+    """
     if name.casefold() == PASSTHROUGH_MODEL_NAME:
         return PASSTHROUGH_MODEL_NAME
-    if name in available:
-        return name
-    for suffix in (".onnx", MULTI_MANIFEST_SUFFIX):
-        if name.lower().endswith(suffix) and name[: -len(suffix)] in available:
-            return name[: -len(suffix)]
+    lowered = name.lower()
+    if lowered.endswith(".onnx"):
+        stem, candidates, kinds = name[: -len(".onnx")], models, ("model",)
+    elif lowered.endswith(MULTI_MANIFEST_SUFFIX):
+        stem, candidates, kinds = name[: -len(MULTI_MANIFEST_SUFFIX)], presets, ("preset",)
+    else:
+        stem, candidates, kinds = name, models | presets, ("model", "preset")
+    if stem in candidates:
+        return stem
     reason = f"{name!r} was not found in {store.models_dir}"
-    stem = name[: -len(MULTI_MANIFEST_SUFFIX)] if name.lower().endswith(MULTI_MANIFEST_SUFFIX) else name
     entry = next((e for e in store.list_presets() if e.name == stem), None)
-    if entry is not None:
+    if "model" in kinds and (store.models_dir / f"{stem}.onnx").is_file():
+        reason += f" ({stem}.onnx is there but its sidecar manifest cannot be read)"
+    elif "preset" in kinds and entry is not None:
         why = entry.message
         if not why and entry.draft is not None:
             why = "; ".join(store.validate(entry.draft)) or "the server would skip it"
@@ -527,9 +544,10 @@ def _auto_show(models_dir: Path, args: argparse.Namespace) -> None:
 
 def _auto_set(models_dir: Path, args: argparse.Namespace) -> None:
     store = PresetStore(models_dir)
-    available = _available_models(store)
+    models, presets = _available_by_kind(store)
+    available = models | presets
     config = _load_table(models_dir)
-    model = _auto_model(args.model, available, store)
+    model = _auto_model(args.model, models, presets, store)
     try:
         new = set_range(config, args.bound, model)
     except AutoConfigError as err:

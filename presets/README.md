@@ -52,8 +52,8 @@ upscale-cli auto unset 479
 upscale-cli auto clear                          # delete auto.json (Auto disabled)
 ```
 
-Stage numbers start at 1 and limits take `default`, `none` or a number of
-lines. A command that would leave a file the server rejects (for example a
+Stage numbers start at 1 and limits take `default`, `none` or a number (lines
+for heights, columns for widths). A command that would leave a file the server rejects (for example a
 stage model that does not exist, or `auto set` with a missing model) changes
 nothing and exits non-zero with the reason. Changes take effect when the server
 restarts; the commands never restart it.

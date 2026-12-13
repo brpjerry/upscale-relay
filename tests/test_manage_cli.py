@@ -228,9 +228,11 @@ def test_preset_rename_warns_when_auto_uses_the_old_name(capsys, models):
     _write(models / "auto.json", {"ranges": [
         {"max_height": 480, "model": "Chain"}, {"max_height": None, "model": "passthrough"},
     ]})
+    before = (models / "auto.json").read_bytes()
     code, out, _ = _run(capsys, models, "preset", "rename", "Chain", "Renamed")
     assert code == 0
     assert "warning: Auto disabled: the range up to 480 lines uses 'Chain'" in out
+    assert (models / "auto.json").read_bytes() == before
 
 
 # Bugs caught: 0, False positives: 0
@@ -472,5 +474,22 @@ def test_auto_accepts_models_whose_sidecar_has_no_scale(capsys, models):
 
     assert _run(capsys, models, "auto", "set", "479", "Plain")[0] == 0
     assert _run(capsys, models, "auto", "set", "720", "PlainChain")[0] == 0
+    # A chroma stage still needs a known 1x model.
+    _write(models / "PlainChroma.multi.json", {"stages": [{"model": "Plain.onnx", "channels": "chroma"}]})
+    _refused(capsys, models, "auto", "set", "1080", "PlainChroma")
     code, out, _ = _run(capsys, models, "auto", "show")
     assert code == 0 and "Auto is enabled" in out
+
+
+# Bugs caught: 0, False positives: 0
+def test_auto_set_matches_file_suffixes_to_their_kind(capsys, models):
+    # 2x_Up.multi.json clashes with 2x_Up.onnx, so it is an invalid preset:
+    # naming the .multi.json must not pick the .onnx.
+    _write(models / "2x_Up.multi.json", {"stages": [{"model": "1x_Clean.onnx"}]})
+
+    assert "invalid preset file" in _refused(capsys, models, "auto", "set", "479", "2x_Up.multi.json")
+    assert "'Chain.onnx' was not found" in _refused(capsys, models, "auto", "set", "479", "Chain.onnx")
+    assert not (models / "auto.json").exists()
+
+    _write(models / "4x_Big.json", "{broken")
+    assert "sidecar manifest cannot be read" in _refused(capsys, models, "auto", "set", "479", "4x_Big")
