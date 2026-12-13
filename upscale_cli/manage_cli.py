@@ -12,6 +12,7 @@ anything. No Qt, onnxruntime or ``relay_server`` imports.
 from __future__ import annotations
 
 import argparse
+import shlex
 import sys
 from pathlib import Path
 
@@ -170,8 +171,10 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
 
 def run(args: argparse.Namespace) -> int:
     """Run a parsed ``preset``/``auto`` command; returns the exit status."""
-    models_dir = Path(args.models_dir or default_models_dir())
     try:
+        if args.models_dir == "":
+            raise _Refused("--models-dir is empty")
+        models_dir = Path(args.models_dir or default_models_dir())
         if not models_dir.is_dir():
             raise _Refused(f"models folder not found: {models_dir}")
         if args.command == "preset":
@@ -209,7 +212,7 @@ def _load(store: PresetStore, name: str) -> PresetDraft:
     except PresetError as err:
         reason = str(err)
         if reason.endswith("invalid preset file"):
-            reason += f" (it can only be deleted: upscale-cli preset delete {name})"
+            reason += f" (it can only be deleted: upscale-cli preset delete {shlex.quote(name)})"
         raise _Refused(reason) from err
 
 
@@ -220,16 +223,23 @@ def _stage_index(draft: PresetDraft, number: int, *, insert: bool = False) -> in
     return number - 1
 
 
-def _apply_stage_options(stage: StageDraft, args: argparse.Namespace) -> None:
+def _apply_stage_options(stage: StageDraft, args: argparse.Namespace) -> bool:
+    """Apply the stage options given on the command line; True if any was."""
+    given = False
     if args.channels is not None:
         stage.channels = args.channels
+        given = True
     for key in ("max_height", "max_width"):
         if hasattr(args, key):
             setattr(stage, key, getattr(args, key))
+            given = True
     if args.source is not None:
         stage.source = args.source or None
+        given = True
     if args.notes is not None:
         stage.notes = args.notes or None
+        given = True
+    return given
 
 
 def _apply_preset_options(draft: PresetDraft, args: argparse.Namespace) -> bool:
@@ -268,16 +278,30 @@ def _save(store: PresetStore, draft: PresetDraft, done: str) -> None:
     _report(store, store.save(draft), done, draft)
 
 
+def _model_usable(path: Path) -> int | None:
+    """The scale of a model the server can load, else ``None``."""
+    try:
+        return read_model_scale(path)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def _available_models(store: PresetStore) -> set[str]:
-    """Names the server would advertise (``discover_models``), without writing sidecars."""
-    names = set()
-    for path in store.models_dir.glob("*.onnx"):
-        try:
-            read_model_scale(path)
-        except (OSError, ValueError, TypeError):
+    """Names the server would advertise (``discover_models``), without writing sidecars.
+
+    Presets also need every stage's sidecar readable and chroma stages on 1x
+    models, as ``load_model_spec`` requires.
+    """
+    names = {path.stem for path in store.models_dir.glob("*.onnx") if _model_usable(path) is not None}
+    for entry in store.list_presets():
+        if entry.state is not PresetState.OK:
             continue
-        names.add(path.stem)
-    names.update(e.name for e in store.list_presets() if e.state is PresetState.OK)
+        if all(
+            (scale := _model_usable(store.models_dir / stage.model)) is not None
+            and (stage.channels != "chroma" or scale == 1)
+            for stage in entry.draft.stages
+        ):
+            names.add(entry.name)
     return names
 
 
@@ -363,7 +387,10 @@ def _preset_edit_stage(store: PresetStore, args: argparse.Namespace) -> None:
     stage = draft.stages[_stage_index(draft, args.stage)]
     if args.model is not None:
         stage.model = _model_file(args.model)
-    _apply_stage_options(stage, args)
+    if not _apply_stage_options(stage, args) and args.model is None:
+        raise _Refused(
+            "nothing to change: give --model, --channels, --max-height, --max-width, --source or --notes"
+        )
     _save(store, draft, f"updated stage {args.stage} of {args.name}")
 
 
@@ -381,7 +408,7 @@ def _preset_remove_stage(store: PresetStore, args: argparse.Namespace) -> None:
     if len(draft.stages) == 1:
         raise _Refused(
             f"{args.name} has only one stage; delete the preset instead: "
-            f"upscale-cli preset delete {args.name}"
+            f"upscale-cli preset delete {shlex.quote(args.name)}"
         )
     removed = draft.stages.pop(index)
     _save(store, draft, f"removed stage {args.stage} ({removed.model}) from {args.name}")
@@ -455,9 +482,13 @@ def _auto_model(name: str, available: set[str], store: PresetStore) -> str:
         if name.lower().endswith(suffix) and name[: -len(suffix)] in available:
             return name[: -len(suffix)]
     reason = f"{name!r} was not found in {store.models_dir}"
-    entry = next((e for e in store.list_presets() if e.name == name), None)
-    if entry is not None and entry.message:
-        reason += f" (preset {name}: {entry.message})"
+    stem = name[: -len(MULTI_MANIFEST_SUFFIX)] if name.lower().endswith(MULTI_MANIFEST_SUFFIX) else name
+    entry = next((e for e in store.list_presets() if e.name == stem), None)
+    if entry is not None:
+        why = entry.message
+        if not why and entry.draft is not None:
+            why = "; ".join(store.validate(entry.draft)) or "the server would skip it"
+        reason += f" (preset {stem}: {why})"
     raise _Refused(reason)
 
 

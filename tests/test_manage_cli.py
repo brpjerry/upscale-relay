@@ -172,7 +172,7 @@ def test_preset_add_stage_inserts_at_position_and_refuses_missing_model(capsys, 
 
 
 # Bugs caught: 0, False positives: 0
-def test_preset_edit_stage_changes_fields_and_refuses_chroma_on_2x(capsys, models):
+def test_preset_edit_stage_changes_fields_and_refuses_chroma_on_non_1x(capsys, models):
     path = models / "Chain.multi.json"
     code, out, _ = _run(
         capsys, models, "preset", "edit-stage", "Chain", "2", "--model", "4x_Big.onnx",
@@ -186,6 +186,7 @@ def test_preset_edit_stage_changes_fields_and_refuses_chroma_on_2x(capsys, model
     before = _snapshot(models)
     reason = _refused(capsys, models, "preset", "edit-stage", "Chain", "2", "--channels", "chroma")
     assert "chroma needs a 1x model" in reason
+    assert "nothing to change" in _refused(capsys, models, "preset", "edit-stage", "Chain", "2")
     assert _snapshot(models) == before
 
 
@@ -256,6 +257,10 @@ def test_preset_delete_removes_only_the_preset(capsys, models):
 def test_commands_refuse_a_missing_models_folder(capsys, tmp_path):
     reason = _refused(capsys, tmp_path / "absent", "preset", "list")
     assert "models folder not found" in reason
+
+    code = main(["auto", "clear", "--models-dir", ""])
+    assert code == 1
+    assert "--models-dir is empty" in capsys.readouterr().err
 
 
 # --- auto --------------------------------------------------------------------
@@ -408,3 +413,50 @@ def test_manage_commands_import_neither_qt_nor_onnxruntime(models):
         "assert not bad, bad\n"
     )
     subprocess.run([sys.executable, "-c", code], cwd=ROOT, check=True, capture_output=True)
+
+
+# Bugs caught: 0, False positives: 0
+def test_auto_refuses_presets_the_server_would_skip(capsys, models):
+    # load_model_spec rejects chroma on a non-1x model and unreadable stage
+    # sidecars, so discover_models never advertises these presets.
+    _write(models / "ChromaUp.multi.json", {"stages": [{"model": "2x_Up.onnx", "channels": "chroma"}]})
+    _model(models, "2x_Odd", 2)
+    _write(models / "2x_Odd.json", "{broken")
+    _write(models / "OddSidecar.multi.json", {"stages": [{"model": "2x_Odd.onnx"}]})
+
+    assert "chroma needs a 1x model" in _refused(capsys, models, "auto", "set", "479", "ChromaUp.multi.json")
+    assert "cannot read the manifest" in _refused(capsys, models, "auto", "set", "479", "OddSidecar")
+    assert not (models / "auto.json").exists()
+
+    _write(models / "auto.json", {"ranges": [{"max_height": None, "model": "ChromaUp"}]})
+    code, out, _ = _run(capsys, models, "auto", "show")
+    assert code == 0 and "ChromaUp  (missing)" in out and "Auto is enabled" not in out
+
+
+# Bugs caught: 0, False positives: 0
+def test_auto_ranges_can_be_repaired_one_at_a_time(capsys, models):
+    _write(models / "auto.json", {"ranges": [
+        {"max_height": 480, "model": "Gone1"},
+        {"max_height": 720, "model": "Gone2"},
+        {"max_height": None, "model": "passthrough"},
+    ]})
+
+    code, out, _ = _run(capsys, models, "auto", "set", "480", "2x_Up")
+
+    assert code == 0 and RESTART in out
+    assert "warning: Auto disabled: the range up to 720 lines uses 'Gone2'" in out
+    assert _read(models / "auto.json")["ranges"][0] == {"max_height": 480, "model": "2x_Up"}
+
+
+# Bugs caught: 0, False positives: 0
+def test_auto_set_without_a_change_leaves_the_file_alone(capsys, models):
+    main(["auto", "set", "479", "2x_Up", "--models-dir", str(models)])
+    capsys.readouterr()
+    path = models / "auto.json"
+    path.write_text(path.read_text(encoding="utf-8").replace("  ", "    "), encoding="utf-8")
+    before = path.read_bytes()
+
+    code, out, _ = _run(capsys, models, "auto", "set", "479", "2x_Up")
+
+    assert code == 0 and RESTART not in out
+    assert path.read_bytes() == before
