@@ -216,12 +216,12 @@ class StageEditor(QFrame):
         self.ok_button = QPushButton("OK")
         self.ok_button.setProperty("primary", True)
         self.ok_button.clicked.connect(self._accept)
-        cancel = QPushButton("Cancel")
-        cancel.clicked.connect(self._cancel)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.clicked.connect(self._cancel)
         buttons = QHBoxLayout()
         buttons.addWidget(self.no_models, 1)
         buttons.addStretch(1)
-        buttons.addWidget(cancel)
+        buttons.addWidget(self.cancel_button)
         buttons.addWidget(self.ok_button)
 
         layout = QVBoxLayout(self)
@@ -271,7 +271,7 @@ class StageEditor(QFrame):
     def _cancel(self) -> None:
         self.stage = None
         self.hide()
-        self.cancelled.emit()
+        self.cancelled.emit()  # the tab forgets the open edit
 
 
 # -- the Presets tab ----------------------------------------------------------------
@@ -308,6 +308,7 @@ class PresetsTab(QWidget):
         self.deletes: list[str] = []
         self.models: list[ModelEntry] = []
         self._loading = False
+        self._stage_edit_item: _Item | None = None  # the preset whose stage editor is open
 
         self.preset_list = QListWidget()
         self.preset_list.setMinimumWidth(240)
@@ -366,6 +367,7 @@ class PresetsTab(QWidget):
         stage_buttons.addStretch(1)
         self.stage_editor = StageEditor()
         self.stage_editor.accepted.connect(self._stage_accepted)
+        self.stage_editor.cancelled.connect(self._close_stage_editor)
 
         self.editor = QWidget()
         form = QFormLayout()
@@ -422,13 +424,22 @@ class PresetsTab(QWidget):
         self.changed.emit()
 
     def has_changes(self) -> bool:
-        return bool(self.deletes) or any(item.modified for item in self.items)
+        # An open stage editor holds an edit not yet applied to its preset.
+        return (
+            bool(self.deletes)
+            or self._stage_edit_item is not None
+            or any(item.modified for item in self.items)
+        )
 
     def save(self) -> TabSaveReport:
         report = TabSaveReport()
         if self.store is None:
             return report
-        pending = [item for item in self.items if item.modified]
+        editing = self._stage_edit_item
+        if editing is not None:
+            # Saving it now would drop the stage form's unconfirmed values.
+            report.skipped.append(f"{editing.name or '(unnamed)'}: confirm or cancel the open stage edit first")
+        pending = [item for item in self.items if item.modified and item is not editing]
         originals = [item.draft.original_name for item in pending]
         deletes = list(self.deletes)
         results = self.store.save_changes([item.draft for item in pending], deletes)
@@ -451,7 +462,8 @@ class PresetsTab(QWidget):
             elif result.written:
                 report.saved.append(f"Saved {result.name}")
             elif result.action == "skipped":
-                report.skipped.append(f"{result.name}: {'; '.join(result.errors)}")
+                shown = result.name or original or "(unnamed)"
+                report.skipped.append(f"{shown}: {'; '.join(result.errors)}")
         self.models = self.store.list_models()
         self._rebuild_list(self.preset_list.currentRow())
         self.presets_changed.emit()
@@ -562,7 +574,7 @@ class PresetsTab(QWidget):
         row = self._current_stage_row()
         position = (row + 2) if row >= 0 else len(item.draft.stages) + 1
         self.stage_editor.open_for(None, self.models, position)
-        self._reveal_stage_editor()
+        self._stage_editor_opened(item)
 
     def edit_stage(self) -> None:
         item = self.current_item()
@@ -571,11 +583,21 @@ class PresetsTab(QWidget):
             return
         self.models = self.store.list_models()
         self.stage_editor.open_for(item.draft.stages[row], self.models, row + 1)
-        self._reveal_stage_editor()
+        self._stage_editor_opened(item)
 
-    def _reveal_stage_editor(self) -> None:
-        # After the layout has made room for it.
+    def _stage_editor_opened(self, item: _Item) -> None:
+        self._stage_edit_item = item
+        # Scroll to it after the layout has made room for it.
         QTimer.singleShot(0, self, lambda: self.scroll.ensureWidgetVisible(self.stage_editor))
+        self.changed.emit()
+
+    def _close_stage_editor(self) -> None:
+        was_open = self._stage_edit_item is not None
+        self._stage_edit_item = None
+        self.stage_editor.stage = None
+        self.stage_editor.hide()
+        if was_open:
+            self.changed.emit()
 
     def move_stage(self, step: int) -> None:
         item = self.current_item()
@@ -596,13 +618,13 @@ class PresetsTab(QWidget):
             return
         stage = item.draft.stages.pop(row)
         if self.stage_editor.stage is stage:
-            self.stage_editor.hide()
+            self._close_stage_editor()
         self._edited(stage_row=min(row, len(item.draft.stages) - 1))
 
     def _stage_accepted(self) -> None:
         item = self.current_item()
         if item is None or item.draft is None:
-            self.stage_editor.hide()
+            self._close_stage_editor()
             return
         stage = self.stage_editor.stage
         if stage is None or not any(s is stage for s in item.draft.stages):
@@ -610,8 +632,7 @@ class PresetsTab(QWidget):
             index = min(max(self.stage_editor.position - 1, 0), len(item.draft.stages))
             item.draft.stages.insert(index, stage)
         self.stage_editor.apply_to(stage)
-        self.stage_editor.stage = None
-        self.stage_editor.hide()
+        self._close_stage_editor()
         self._edited(stage_row=next(i for i, s in enumerate(item.draft.stages) if s is stage))
 
     # -- field edits ----------------------------------------------------------------
@@ -669,8 +690,8 @@ class PresetsTab(QWidget):
 
     def _show_current(self, _row: int) -> None:
         item = self.current_item()
-        self.stage_editor.stage = None
-        self.stage_editor.hide()
+        if item is None or item is not self._stage_edit_item:
+            self._close_stage_editor()  # kept open only while its preset stays shown
         editable = item is not None and item.draft is not None
         self.editor.setVisible(item is not None)
         self.editor.setEnabled(editable)
@@ -699,9 +720,10 @@ class PresetsTab(QWidget):
     def _fill_stages(self, item: _Item, row: int) -> None:
         self.stage_list.clear()
         stages = item.draft.stages if item.draft is not None else []
+        absent = set(self.store.missing_models(item.draft)) if self.store and stages else set()
         for index, stage in enumerate(stages, start=1):
             scale = self.store.model_scale(stage.model) if self.store else None
-            missing = scale is None and stage.model not in {m.file for m in self.models}
+            missing = stage.model in absent
             tree_item = QTreeWidgetItem((
                 str(index), _scale_text(scale),
                 stage.model + ("  (missing)" if missing else ""),
@@ -848,6 +870,9 @@ class PresetsWindow(QWidget):
         self.folder_label.setText(f"Models folder: {self._models_dir}")
         self.error_label.setText(self._error or "")
         self.error_label.setVisible(bool(self._error))
+        self.folder_label.setVisible(not self._error)
+        self.tab_widget.setEnabled(not self._error)
+        self._allow_close = False
         self.result_label.hide()
         self.discard_bar.hide()
         for tab in self._tabs:

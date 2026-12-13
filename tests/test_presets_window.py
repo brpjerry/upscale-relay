@@ -21,7 +21,7 @@ from relay_server import autostart
 from relay_server.gui_settings import ServerSettings
 from relay_server.presets_window import RESTART_NOTE, PresetsWindow, TabSaveReport
 from relay_server.tray import TrayApp
-from relay_server.user_service import ServiceSettings
+from relay_server.user_service import ServiceSettings, replace_args_value
 from upscale_cli.preset_store import DEFAULT
 
 from test_user_service import RUNNING, FakeService
@@ -322,7 +322,8 @@ def test_service_mode_edits_the_units_models_folder(app, tmp_path, models):
     _write(models / "Unit.multi.json", {"stages": [{"model": UP2}]})
     env_file = tmp_path / "upscale-relay" / "server.env"
     env_file.parent.mkdir()
-    env_file.write_text(f"RELAY_SERVER_ARGS=--models-dir {models}\n")
+    # Quoted as the tray writes it, so Windows paths and spaces survive.
+    env_file.write_text(replace_args_value("", ["--models-dir", str(models)]))
     service = FakeService(RUNNING)
     tray = TrayApp(ServiceSettings(env_file), service)
 
@@ -356,12 +357,16 @@ def test_unreadable_server_env_blocks_saving(app, tmp_path):
         window.reload()
         assert not window.save_button.isEnabled()
         assert str(env_file) in window.error_label.text()
+        # Nothing to edit on a folder that may not be the unit's.
+        assert not window.tab_widget.isEnabled()
     finally:
         _close(window)
 
 
 # Bugs caught: 0, False positives: 0
-def test_closing_with_unsaved_changes_asks_inline_and_discards(app, settings, models):
+def test_closing_with_unsaved_changes_asks_inline_and_discards(app, settings, models, monkeypatch):
+    from relay_server import tray as tray_module
+
     target = _write(models / "P.multi.json", {"stages": [{"model": UP2}]})
     before = target.read_bytes()
     tray = TrayApp(settings)
@@ -395,9 +400,19 @@ def test_closing_with_unsaved_changes_asks_inline_and_discards(app, settings, mo
         tray.open_presets()
         _select(window, "P")
         _type(window.presets_tab.description_edit, "again")
-        window.release()
-        window.close()
+        quits = []
+        monkeypatch.setattr(tray_module, "_arm_exit_watchdog", lambda: None)
+        monkeypatch.setattr(QApplication, "quit", lambda: quits.append(True))
+
+        async def stop():
+            pass
+
+        monkeypatch.setattr(tray.controller, "stop", stop)
+        asyncio.run(tray.quit())
+        assert quits == [True]
+        window.close()  # what QApplication.quit() sends: not vetoed
         assert not window.isVisible()
+        assert target.read_bytes() == before
     finally:
         tray.presets_window.deleteLater()
         tray.tray.hide()
@@ -485,7 +500,7 @@ def test_stage_picker_offers_only_existing_models_and_chroma_needs_1x(app, setti
 
 
 # Bugs caught: 0, False positives: 0
-def test_save_is_disabled_while_the_server_restarts(app, settings, models, monkeypatch):
+def test_save_is_disabled_while_the_server_restarts(app, settings, models):
     _write(models / "P.multi.json", {"stages": [{"model": UP2}]})
     tray = TrayApp(settings)
     try:
@@ -588,3 +603,97 @@ def test_limit_field_round_trips_three_states(app):
         assert edit.mode.itemText(0) == "Default (2159)"
     finally:
         edit.deleteLater()
+
+
+# Bugs caught: 0, False positives: 0
+def test_an_open_stage_editor_is_never_dropped_by_save_or_close(app, settings, models):
+    _write(models / "Edited.multi.json", {"stages": [{"model": UP2}]})
+    target = _write(models / "Other.multi.json", {"stages": [{"model": UP2}]})
+    before = target.read_bytes()
+    window = _window(settings)
+    try:
+        tab = window.presets_tab
+        _select(window, "Edited")
+        _type(tab.description_edit, "saved")
+        _select(window, "Other")
+        tab.stage_list.setCurrentItem(tab.stage_list.topLevelItem(0))
+        tab.edit_stage_button.click()
+        tab.stage_editor.notes_edit.setText("typed, not confirmed")
+        # Save writes the other preset but leaves the open form and its preset alone.
+        assert window.save()
+        assert _read(models / "Edited.multi.json")["description"] == "saved"
+        assert target.read_bytes() == before
+        assert "Other: confirm or cancel the open stage edit first" in window.result_label.text()
+        assert tab.stage_editor.isVisible()
+        assert tab.stage_editor.notes_edit.text() == "typed, not confirmed"
+        # The open form alone counts as unsaved: Close asks first.
+        assert window.has_changes()
+        window.close()
+        assert window.isVisible() and window.discard_bar.isVisible()
+        window.keep_button.click()
+        tab.stage_editor.ok_button.click()
+        assert window.save()
+        assert _read(target)["stages"][0]["notes"] == "typed, not confirmed"
+        # Cancelling an untouched form leaves nothing pending.
+        tab.edit_stage_button.click()
+        assert window.has_changes()
+        tab.stage_editor.cancel_button.click()
+        assert not window.has_changes()
+    finally:
+        _close(window)
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_clean_open_window_follows_a_new_models_folder(app, settings, models, tmp_path, monkeypatch):
+    other = tmp_path / "other-models"
+    other.mkdir()
+    (other / UP2).write_bytes(b"")
+    _write(other / "There.multi.json", {"stages": [{"model": UP2}]})
+    _write(models / "Here.multi.json", {"stages": [{"model": UP2}]})
+    tray = TrayApp(settings)
+    monkeypatch.setattr("relay_server.tray.configure_file_logging", lambda enabled: None)
+
+    async def scenario():
+        async def restart():
+            pass
+
+        monkeypatch.setattr(tray, "restart", restart)
+        tray.open_presets()
+        window = tray.presets_window
+        assert window.presets_tab.preset_names() == ["Here"]
+        settings.models_dir = str(other)
+        tray._settings_applied()
+        assert window.models_dir == str(other)
+        assert window.presets_tab.preset_names() == ["There"]
+        # Pending edits are kept: the window stays on its folder, which it names.
+        _select(window, "There")
+        _type(window.presets_tab.description_edit, "pending")
+        settings.models_dir = str(models)
+        tray._settings_applied()
+        assert window.models_dir == str(other)
+        assert window.presets_tab.has_changes()
+        await asyncio.sleep(0)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        _close(tray.presets_window)
+        tray.tray.hide()
+
+
+# Bugs caught: 0, False positives: 0
+def test_presets_changed_reports_in_memory_names(app, settings, models):
+    _write(models / "A.multi.json", {"stages": [{"model": UP2}]})
+    window = _window(settings)
+    seen = []
+    tab = window.presets_tab
+    tab.presets_changed.connect(lambda: seen.append(tab.preset_names()))
+    try:
+        tab.new_button.click()
+        _type(tab.name_edit, "B")
+        _select(window, "A")
+        tab.duplicate_button.click()
+        tab.delete_button.click()  # deletes the selected copy
+        assert seen == [["A", "New_preset"], ["A", "B"], ["A", "B", "A_copy"], ["A", "B"]]
+    finally:
+        _close(window)

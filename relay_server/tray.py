@@ -1070,6 +1070,12 @@ class TrayApp:
             self._notify("Could not open the selected Documents log file", error=True)
         elif path is not None:
             log.info("file logging enabled: %s", path)
+        window = self.presets_window
+        if (
+            window is not None and window.isVisible() and not window.has_changes()
+            and window.models_dir != str(self.settings.models_dir)
+        ):
+            window.reload()  # follow a new models folder; pending edits are never dropped
         asyncio.ensure_future(self.restart())
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
