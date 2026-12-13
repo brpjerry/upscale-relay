@@ -119,6 +119,10 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   Progress saves every 5 s; resume skips the first 10 s and final 90 s (final
   90 s counts as watched). Autoplay defaults on and advances through unwatched
   siblings in name order only after confirmed epoch EOS.
+- The model selector keeps a saved model the server still lists; with none
+  saved (fresh install) it takes the server's first `capabilities.models`
+  entry (Auto when offered). `AppSettings.model` reads `passthrough` until a
+  model is saved, so nothing opens a session with an empty model name.
 - Open/stop/restart/fallback/autoplay transitions serialize native ownership,
   capture position/pause/track descriptors/delays from cached observations
   before teardown, and preserve the confirmed server release barrier.

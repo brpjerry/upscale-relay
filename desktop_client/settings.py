@@ -88,11 +88,19 @@ class AppSettings:
 
     @property
     def model(self) -> str:
-        return self._qs.value("session/model", "passthrough")
+        # passthrough until a model is chosen: a usable name for any path
+        # that runs before the server's model list arrives.
+        return self._qs.value("session/model", "") or "passthrough"
 
     @model.setter
     def model(self, v: str) -> None:
         self._qs.setValue("session/model", v)
+
+    @property
+    def model_chosen(self) -> bool:
+        """Whether a model was ever saved. Without one (a fresh install) the
+        player follows the server's first ``capabilities.models`` entry."""
+        return bool(self._qs.value("session/model", ""))
 
     @property
     def ten_bit_video(self) -> bool:

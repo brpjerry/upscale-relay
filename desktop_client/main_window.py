@@ -1890,7 +1890,10 @@ class MainWindow(DesktopFeatures, QMainWindow):
         client.on_reconnecting = lambda: self._on_control_resuming(client)
         client.on_reconnected = lambda: self._on_control_resumed(client)
         self.settings.server_host, self.settings.server_port = client.host, client.port
-        current = self.model_combo.currentText()
+        # Keep the selection only once a model was chosen; a fresh install
+        # takes the server's first entry (Auto when it offers one), as does a
+        # saved model the server no longer lists.
+        current = self.model_combo.currentText() if self.settings.model_chosen else ""
         self.model_combo.clear()
         self.model_combo.addItems([m["name"] for m in caps["models"]])
         if current:
@@ -2456,7 +2459,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
         display_w, display_h = self._display_pixels()
         cfg = SessionConfig(
             path=path,
-            model=self.model_combo.currentText(),
+            # A server listing no models leaves the selector empty.
+            model=self.model_combo.currentText() or self.settings.model,
             quality_tier=self._quality_tier(),
             display_w=display_w,
             display_h=display_h,
