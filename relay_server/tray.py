@@ -6,8 +6,9 @@ Double-clicking the frozen ``upscale-relay-server-gui.exe`` (or running
 drops an icon in the notification area.
 The tray menu opens a configuration pane (execution provider, control port,
 media library folders, models folder, mDNS) that restarts the listeners in place
-when applied, and the "Presets & Auto" window (``presets_window.py``) that
-edits the models folder's presets and restarts the server when it saves.
+when applied, and the "Presets & Auto" window (``presets_window.py``, Auto
+tab in ``auto_tab.py``) that edits the models folder's presets and Auto table
+and restarts the server when it saves.
 
 On Linux with the packaged systemd user unit installed, the tray controls that
 service instead of running a server itself (``user_service.py``): it attaches
@@ -65,6 +66,7 @@ from .instance_lock import (
     acquire_instance_lock,
 )
 from .logo import make_icon, paint_logo  # noqa: F401  (re-exported; tests import from here)
+from .auto_tab import AutoTab
 from .presets_window import PresetsWindow
 from .display_mapping import DisplayMapper
 from .server import RelayServer
@@ -1053,6 +1055,7 @@ class TrayApp:
         unless it is already open (then it is only raised, edits kept)."""
         if self.presets_window is None:
             self.presets_window = PresetsWindow(self.settings)
+            self.presets_window.add_tab(AutoTab(self.presets_window.presets_tab), "Auto")
             self.presets_window.saved.connect(self._presets_saved)
         if not self.presets_window.isVisible():
             self.presets_window.reload()
