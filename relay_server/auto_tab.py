@@ -237,7 +237,7 @@ class AutoTab(QWidget):
         store = PresetStore(self.models_dir)
         return set(self._model_names) | {
             entry.name for entry in store.list_presets()
-            if entry.state is PresetState.OK and not store.validate(entry.draft)
+            if entry.state is PresetState.OK and not store.validate(entry.draft, other_presets=())
         }
 
     def _next_bound(self) -> int | None:

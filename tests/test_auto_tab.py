@@ -401,3 +401,16 @@ def test_fixing_the_presets_tab_replaces_a_stale_not_saved_note(tray, models):
     assert tab.note_label.isHidden()
     assert _save(tray)
     assert _read(models / "auto.json")["ranges"][0] == {"max_height": 479, "model": "Fresh"}
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_clashing_draft_does_not_hide_the_saved_preset(tray, models):
+    tab = _auto_tab(tray)
+    presets = tray.presets_window.presets_tab
+    presets.new_button.click()
+    _type(presets.name_edit, "anime")  # clashes with the saved Anime preset
+    presets.add_stage_button.click()
+    presets.stage_editor.model_combo.setCurrentIndex(presets.stage_editor.model_combo.findData(UP4))
+    presets.stage_editor.ok_button.click()
+    # The save would skip the new draft, not the saved preset.
+    assert "Anime" in tab.choices() and "anime" not in tab.choices()
