@@ -71,6 +71,7 @@ def test_icons_render_in_the_requested_colour():
     assert image.pixelColor(1, 1).alpha() == 0
 
 
+# Bugs caught: 0, False positives: 1
 def test_settings_sheet_overlays_without_growing_the_window(window):
     window.resize(900, 600)
     window.show()

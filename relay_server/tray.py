@@ -6,7 +6,8 @@ Double-clicking the frozen ``upscale-relay-server-gui.exe`` (or running
 drops an icon in the notification area.
 The tray menu opens a configuration pane (execution provider, control port,
 media library folders, models folder, mDNS) that restarts the listeners in place
-when applied.
+when applied, and the "Presets & Auto" window (``presets_window.py``) that
+edits the models folder's presets and restarts the server when it saves.
 
 On Linux with the packaged systemd user unit installed, the tray controls that
 service instead of running a server itself (``user_service.py``): it attaches
@@ -64,6 +65,7 @@ from .instance_lock import (
     acquire_instance_lock,
 )
 from .logo import make_icon, paint_logo  # noqa: F401  (re-exported; tests import from here)
+from .presets_window import PresetsWindow
 from .display_mapping import DisplayMapper
 from .server import RelayServer
 from .server_id import load_or_create_server_id
@@ -821,6 +823,7 @@ class TrayApp:
         self._failure_notified = False
         self._steady_polls = 0
         self.dialog: ConfigDialog | None = None
+        self.presets_window: PresetsWindow | None = None
         self._busy = False
         self._quitting = False
         self._status = "Stopped"
@@ -833,6 +836,8 @@ class TrayApp:
         theme.style_menu(menu)
         self._configure_action = QAction(theme.icon(Icons.settings), "Configure…", menu)
         self._configure_action.triggered.connect(self.open_config)
+        self._presets_action = QAction(theme.icon(Icons.menu), "Presets & Auto…", menu)
+        self._presets_action.triggered.connect(self.open_presets)
         self._restart_action = QAction(theme.icon(Icons.refresh), "Restart server", menu)
         self._restart_action.triggered.connect(lambda: asyncio.ensure_future(self.restart()))
         self._stop_action = QAction(theme.icon(Icons.stop), "Stop server", menu)
@@ -848,6 +853,7 @@ class TrayApp:
         menu.addAction(self._address_action)
         menu.addSeparator()
         menu.addAction(self._configure_action)
+        menu.addAction(self._presets_action)
         menu.addAction(self._restart_action)
         menu.addAction(self._stop_action)
         menu.addSeparator()
@@ -991,6 +997,8 @@ class TrayApp:
         self._quitting = True
         log.info("quit requested (status: %s)", self._status)
         _arm_exit_watchdog()
+        if self.presets_window is not None:
+            self.presets_window.release()  # unsaved edits must not veto the quit
         if self.service is not None:
             if self._watch_task is not None:
                 self._watch_task.cancel()
@@ -1025,6 +1033,8 @@ class TrayApp:
             self._stop_action.setEnabled(not busy and not stopped)
         if self.dialog is not None:
             self.dialog.set_server_status(status, address, busy)
+        if self.presets_window is not None:
+            self.presets_window.set_server_busy(busy)
 
     # -- ui slots -------------------------------------------------------------
 
@@ -1038,12 +1048,34 @@ class TrayApp:
         self.dialog.raise_()
         self.dialog.activateWindow()
 
+    def open_presets(self) -> None:
+        """Show the one "Presets & Auto" window, rereading the models folder
+        unless it is already open (then it is only raised, edits kept)."""
+        if self.presets_window is None:
+            self.presets_window = PresetsWindow(self.settings)
+            self.presets_window.saved.connect(self._presets_saved)
+        if not self.presets_window.isVisible():
+            self.presets_window.reload()
+        self.presets_window.set_server_busy(self._busy)
+        self.presets_window.show()
+        self.presets_window.raise_()
+        self.presets_window.activateWindow()
+
+    def _presets_saved(self) -> None:
+        asyncio.ensure_future(self.restart())
+
     def _settings_applied(self) -> None:
         path = configure_file_logging(self.settings.file_logging)
         if self.settings.file_logging and path is None:
             self._notify("Could not open the selected Documents log file", error=True)
         elif path is not None:
             log.info("file logging enabled: %s", path)
+        window = self.presets_window
+        if (
+            window is not None and window.isVisible() and not window.has_changes()
+            and window.models_dir != str(self.settings.models_dir)
+        ):
+            window.reload()  # follow a new models folder; pending edits are never dropped
         asyncio.ensure_future(self.restart())
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
