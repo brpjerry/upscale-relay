@@ -8,10 +8,10 @@ server and desktop client never share a settings tree.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 from PySide6.QtCore import QSettings
+
+# Qt-free so upscale-cli shares it; re-exported for user_service and callers.
+from upscale_cli.preset_store import default_models_dir
 
 _ORG = "upscale-relay"
 _APP = "server"
@@ -42,16 +42,6 @@ def __getattr__(name: str):
     if name == "EP_CHOICES":
         return available_ep_choices()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-def default_models_dir() -> str:
-    """Linux: the folder the packaged systemd unit serves
-    (``%h/.local/share/upscale-relay/models``, which the unit cannot take
-    from XDG_DATA_HOME), so switching between the unit and the tray keeps
-    the same models.  Elsewhere the historical ./models."""
-    if not sys.platform.startswith("linux"):
-        return "models"
-    return str(Path.home() / ".local" / "share" / "upscale-relay" / "models")
 
 
 class ServerSettings:
