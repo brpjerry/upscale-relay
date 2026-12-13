@@ -43,7 +43,9 @@ Keep `AGENTS.md` and `CLAUDE.md` identical apart from the heading.
 - `upscale_cli/` — offline pipeline, ONNX/EP handling, uint8/rgb48 graph
   wrappers (`wrap_uint8.py`), single/multi manifests (`manifest.py`),
   GPU-resident `ChainedUpscaler` (`infer.py`), and `upscale-cli`
-  (`run`/`info`/`sample`/`bench`).
+  (`run`/`info`/`sample`/`bench`, plus `preset`/`auto` in `manage_cli.py`).
+  Qt-free cores shared by the CLI and tray: `preset_store.py` (`.multi.json`
+  editing) and `auto_config.py` (`auto.json` table, Auto chain selection).
 - `presets/` — curated `.multi.json` preset definitions with download URLs (no
   `.onnx` weights are committed).
 
@@ -55,6 +57,8 @@ python -m pytest tests -q                     # full suite (CPU-only: RELAY_LOSS
 relay-desktop                                 # Wayland-native player (mpv render API)
 relay-client FILE --model NAME --tier TIER --display WxH [--decode] [--buffer-s S]
 upscale-cli sample out.mkv --frames 240 --size 1920x1080 --fps 24
+upscale-cli preset list|show|create|add-stage|...  # edit presets in --models-dir (no restart)
+upscale-cli auto show|set N|above MODEL|unset|clear  # edit auto.json (no restart)
 ```
 
 On Windows, source-run desktop/GUI tests need `mpv-dev/libmpv-2.dll` at the

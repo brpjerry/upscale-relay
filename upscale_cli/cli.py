@@ -4,8 +4,21 @@ Subcommands:
   run     process a video through the pipeline (default if omitted)
   info    print stream metadata
   sample  generate a synthetic test clip
+  bench   benchmark models in a directory
+  preset  list, show, create and edit `.multi.json` presets in a models folder
+          (list | show | create | set | add-stage | edit-stage | move-stage |
+          remove-stage | rename | duplicate | delete)
+  auto    show and edit the Auto table, `<models-dir>/auto.json`
+          (show | set N|above MODEL | unset N|above | clear)
 
 `upscale-cli in.mkv out.mkv` is shorthand for `upscale-cli run in.mkv out.mkv`.
+
+`preset` and `auto` commands take `--models-dir` (default: the packaged
+server's `~/.local/share/upscale-relay/models` on Linux, `./models`
+elsewhere). They refuse any change the server would reject (exit 1 with a
+one-line reason), print "restart the server to apply" after writing, and never
+restart the server. Stage numbers are 1-based; limits take
+`default|none|N`. See `upscale_cli/manage_cli.py`.
 """
 
 from __future__ import annotations
@@ -14,11 +27,12 @@ import argparse
 import sys
 from pathlib import Path
 
+from . import manage_cli
 from .info import print_info, verify_passthrough, verify_pts
 from .sample import make_hdr_sample, make_sample
 from .stages import FrameSink, FrameSource, run_pipeline
 
-_SUBCOMMANDS = {"run", "info", "sample", "bench"}
+_SUBCOMMANDS = {"run", "info", "sample", "bench", "preset", "auto"}
 
 
 def _same_file(input_path: str, output_path: str) -> bool:
@@ -74,6 +88,7 @@ def _build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--ep", default="auto", choices=["auto", "tensorrt", "cuda", "dml", "cpu"])
     bench.add_argument("--fit", help="apply fit stage in e2e/encode measurements (WxH)")
 
+    manage_cli.add_parsers(sub)
     return parser
 
 
@@ -87,6 +102,8 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = _build_parser()
     args = parser.parse_args(argv)
+    if args.command in ("preset", "auto"):
+        return manage_cli.run(args)
     if sys.platform.startswith("linux") and args.command in ("run", "bench"):
         # The relay server's managed ONNX Runtime/TensorRT, when installed
         # (relay-server --install-nvidia-runtime), before onnxruntime imports.
