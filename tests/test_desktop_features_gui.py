@@ -574,3 +574,121 @@ def test_failed_reconnect_shows_disconnected(window, monkeypatch):
         assert "Lost the connection" in window.statusBar().currentMessage()
         assert not errors
     asyncio.run(scenario())
+
+
+_MODEL_SCOPE = "test-desktop-model-default"
+
+
+def _window_with_saved_model(monkeypatch, tmp_path, saved):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from desktop_client.options import DesktopOptions
+    from test_server_library_gui import FakePlayer
+    QApplication.instance() or QApplication([])
+    monkeypatch.setattr(main_window, "PlayerView", FakePlayer)
+    stored = QSettings("upscale-relay", _MODEL_SCOPE)
+    stored.clear()
+    if saved is not None:
+        stored.setValue("session/model", saved)
+    stored.sync()
+    return main_window.MainWindow(options=DesktopOptions(
+        headless=True, settings_scope=_MODEL_SCOPE, log_root=tmp_path / "logs",
+    ))
+
+
+def _close_window(window):
+    from PySide6.QtWidgets import QApplication
+    window.client = None
+    window.close()
+    QApplication.instance().processEvents()
+
+
+AUTO_FIRST = ["Auto", "4x-Anime", "passthrough"]
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("saved, models, expected", [
+    (None, AUTO_FIRST, "Auto"),                       # fresh install: the server's first entry
+    ("", AUTO_FIRST, "Auto"),                         # a stored empty name counts as none
+    (None, ["4x-Anime", "passthrough"], "4x-Anime"),  # fresh, server without Auto
+    ("4x-Anime", AUTO_FIRST, "4x-Anime"),             # saved and still listed: kept
+    ("passthrough", AUTO_FIRST, "passthrough"),       # an existing user's passthrough is kept
+    ("2x-Gone", AUTO_FIRST, "Auto"),                  # saved but no longer listed: first entry
+])
+def test_model_defaults_to_the_servers_first_entry_only_without_a_saved_choice(
+        monkeypatch, tmp_path, saved, models, expected):
+    window = _window_with_saved_model(monkeypatch, tmp_path, saved)
+    try:
+        events, errors = setup_lifecycle(window, monkeypatch)
+        client = LifecycleClient(events)
+        async def scenario():
+            await window._adopt_connected_client(
+                client, {"server_name": "test", "models": [{"name": m} for m in models]})
+            assert window.model_combo.currentText() == expected
+            await window._start_session("show.mkv", "server_file")
+            assert client.opened_config.model == expected
+            assert window.settings.model == expected
+            assert not errors
+        asyncio.run(scenario())
+    finally:
+        _close_window(window)
+
+
+# Bugs caught: 0, False positives: 0
+def test_no_session_opens_with_an_empty_model_name(monkeypatch, tmp_path):
+    window = _window_with_saved_model(monkeypatch, tmp_path, None)
+    try:
+        # Before capabilities arrive the selector holds a usable name.
+        assert window.model_combo.currentText() == "passthrough"
+        events, errors = setup_lifecycle(window, monkeypatch)
+        client = LifecycleClient(events)
+        async def scenario():
+            # A server that lists no models at all leaves the selector empty.
+            await window._adopt_connected_client(client, {"server_name": "test", "models": []})
+            await window._start_session("show.mkv", "server_file")
+            assert client.opened_config.model == "passthrough"
+            assert not errors
+        asyncio.run(scenario())
+    finally:
+        _close_window(window)
+
+
+# Bugs caught: 0, False positives: 0
+def test_saved_model_survives_a_server_that_does_not_list_it(monkeypatch, tmp_path):
+    window = _window_with_saved_model(monkeypatch, tmp_path, "4x-Anime")
+    try:
+        events, errors = setup_lifecycle(window, monkeypatch)
+        async def scenario():
+            await window._adopt_connected_client(
+                LifecycleClient(events), {"server_name": "a", "models": [{"name": "passthrough"}]})
+            assert window.model_combo.currentText() == "passthrough"
+            # The next server lists it again, with nothing played in between.
+            await window._adopt_connected_client(
+                LifecycleClient(events), {"server_name": "b", "models": [{"name": m} for m in AUTO_FIRST]})
+            assert window.model_combo.currentText() == "4x-Anime"
+            assert not errors
+        asyncio.run(scenario())
+    finally:
+        _close_window(window)
+
+
+# Bugs caught: 0, False positives: 0
+def test_model_pick_is_saved_only_from_the_servers_list(monkeypatch, tmp_path):
+    window = _window_with_saved_model(monkeypatch, tmp_path, None)
+    try:
+        events, errors = setup_lifecycle(window, monkeypatch)
+        async def scenario():
+            # Activating the pre-connection placeholder chooses nothing.
+            await window.on_model_changed(0)
+            assert not window.settings.model_chosen
+            await window._adopt_connected_client(
+                LifecycleClient(events), {"server_name": "test", "models": [{"name": m} for m in AUTO_FIRST]})
+            assert window.model_combo.currentText() == "Auto"
+            # A pick from the server's list is saved before any session opens.
+            window.model_combo.setCurrentIndex(window.model_combo.findText("4x-Anime"))
+            await window.on_model_changed(window.model_combo.currentIndex())
+            assert window.settings.model_chosen and window.settings.model == "4x-Anime"
+            assert not errors
+        asyncio.run(scenario())
+    finally:
+        _close_window(window)
