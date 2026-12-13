@@ -106,7 +106,7 @@ def parse_limit(text: str) -> Limit:
         return DEFAULT
     if value == "none":
         return None
-    if value.isdigit() and int(value) > 0:
+    if value.isascii() and value.isdigit() and int(value) > 0:
         return int(value)
     raise ValueError(f"expected default, none or a positive integer, got {text!r}")
 
@@ -208,7 +208,7 @@ class PresetDraft:
         """True when saving would write anything (new, renamed or edited)."""
         if self.path is None or self.name != self.original_name:
             return True
-        return self != PresetDraft._from_raw(self.raw, self.path)
+        return _semantic(self) != _semantic(PresetDraft._from_raw(self.raw, self.path))
 
     def copy_as(self, name: str) -> "PresetDraft":
         """A new, unsaved preset with this draft's contents (unknown keys included)."""
@@ -378,7 +378,7 @@ class PresetStore:
             other_presets = [
                 multi_model_name(path)
                 for path in self.models_dir.glob("*" + MULTI_MANIFEST_SUFFIX)
-                if path != draft.path
+                if draft.path is None or path.name != draft.path.name
             ]
         model_stems = [path.stem for path in self.models_dir.glob("*.onnx")]
         errors = _name_errors(draft.name, model_stems, other_presets)
@@ -436,24 +436,59 @@ class PresetStore:
         """Apply pending creates, edits, renames and deletes.
 
         Writes every valid item and skips each invalid one, so one bad edit
-        never blocks the rest. Deletes run first, then edits and renames, then
-        creates. Returns one result per item: the ``deletes`` in order, then
-        the ``drafts`` in order. A draft that was written is rebased onto what
-        was written (``path``/``raw``), so saving it again is a no-op.
-        Unmodified drafts are never rewritten.
+        never blocks the rest. Names are validated against the state after
+        the save (a skipped rename keeps its old name taken). Deletes run
+        first, then edits and renames (a rename waits for a target another
+        rename frees; swapping two names is refused), then creates. Returns
+        one result per item: the ``deletes`` in order, then the ``drafts`` in
+        order. A draft that was written is rebased onto what was written
+        (``path``/``raw``), so saving it again is a no-op. Unmodified drafts
+        are never rewritten.
         """
         entries = {entry.name: entry for entry in self.list_presets()}
         delete_results = [self._delete(entries.get(name), name) for name in deletes]
         deleted = {r.name for r in delete_results if r.written}
 
-        moving = {d.original_name for d in drafts if d.path is not None}
-        base_names = {name for name in entries if name not in deleted and name not in moving}
-        draft_results: list[SaveResult | None] = [None] * len(drafts)
-        order = sorted(range(len(drafts)), key=lambda i: drafts[i].path is None)
-        for index in order:
-            others = base_names | {d.name for j, d in enumerate(drafts) if j != index}
-            draft_results[index] = self._save(drafts[index], others)
-        return delete_results + [r for r in draft_results if r is not None]
+        results: list[SaveResult | None] = [None] * len(drafts)
+        active = set(range(len(drafts)))
+        while True:
+            # Names that stay taken: files nobody renames, plus the old names
+            # of loaded drafts that were skipped.
+            kept = {
+                name for name in entries
+                if name not in deleted
+                and not any(drafts[i].original_name == name for i in active)
+            }
+            skipped = []
+            for index in sorted(active):
+                others = kept | {
+                    drafts[j].name for j in active
+                    if j != index and isinstance(drafts[j].name, str)
+                }
+                errors = self.validate(drafts[index], other_presets=others)
+                if errors:
+                    results[index] = SaveResult(str(drafts[index].name), "skipped", tuple(errors))
+                    skipped.append(index)
+            if not skipped:
+                break
+            active -= set(skipped)
+
+        queue = sorted(active, key=lambda i: drafts[i].path is None)
+        while queue:
+            blocked = []
+            for index in queue:
+                result = self._save(drafts[index])
+                if result is None:
+                    blocked.append(index)
+                else:
+                    results[index] = result
+            if len(blocked) == len(queue):
+                for index in blocked:
+                    name = drafts[index].name
+                    results[index] = SaveResult(name, "skipped", (f"a preset named {name} already exists",))
+                break
+            queue = blocked
+        return delete_results + [r for r in results if r is not None]
 
     def save(self, draft: PresetDraft) -> SaveResult:
         """Save one draft (create, edit or rename)."""
@@ -486,15 +521,24 @@ class PresetStore:
             return SaveResult(name, "skipped", (f"could not delete: {err.strerror or err}",))
         return SaveResult(name, "deleted")
 
-    def _save(self, draft: PresetDraft, other_presets: set[str]) -> SaveResult:
-        errors = self.validate(draft, other_presets=other_presets)
-        if errors:
-            return SaveResult(draft.name, "skipped", tuple(errors))
+    def _taken(self, name: str, own: Path | None) -> bool:
+        """True when another preset file on disk has ``name`` (any case)."""
+        folded = name.casefold()
+        for path in self.models_dir.glob("*" + MULTI_MANIFEST_SUFFIX):
+            if multi_model_name(path).casefold() == folded and not (
+                own is not None and _same_file(path, own)
+            ):
+                return True
+        target = self.models_dir / f"{name}{MULTI_MANIFEST_SUFFIX}"
+        return target.exists() and not (own is not None and _same_file(target, own))
+
+    def _save(self, draft: PresetDraft) -> SaveResult | None:
+        """Write one validated draft; ``None`` while its target name is taken."""
         target = self.models_dir / f"{draft.name}{MULTI_MANIFEST_SUFFIX}"
         try:
             if draft.path is None:
-                if target.exists():
-                    return SaveResult(draft.name, "skipped", (f"a preset named {draft.name} already exists",))
+                if self._taken(draft.name, None):
+                    return None
                 content = draft.render()
                 _atomic_write_json(target, content)
                 _rebase(draft, content, target)
@@ -508,8 +552,8 @@ class PresetStore:
                 _atomic_write_json(draft.path, content)
                 _rebase(draft, content, draft.path)
                 return SaveResult(draft.name, "updated")
-            if target.exists() and not _same_file(target, draft.path):
-                return SaveResult(draft.name, "skipped", (f"a preset named {draft.name} already exists",))
+            if self._taken(draft.name, draft.path):
+                return None
             # Patch in place first, then rename: a case-only rename on a
             # case-insensitive file system stays one file instead of two.
             _atomic_write_json(draft.path, content)
@@ -548,7 +592,11 @@ def _load_draft(path: Path) -> PresetDraft | None:
 def _stage_file(models_dir: Path, model: str) -> Path:
     """The path of a stage model, which must be a plain file name in ``models_dir``."""
     resolved = _resolve_stage_path(models_dir, model)  # rejects absolute and ".." paths
-    if len(Path(model).parts) != 1 or len(PureWindowsPath(model).parts) != 1:
+    if (
+        any(ch in model for ch in "/\\\x00")
+        or len(Path(model).parts) != 1
+        or len(PureWindowsPath(model).parts) != 1
+    ):
         raise ValueError(f"stage model must be a file directly in models_dir: {model!r}")
     return resolved
 
@@ -576,6 +624,20 @@ def _name_errors(name: object, model_stems: Iterable[str], other_presets: Iterab
         if folded == other.casefold():
             return [f"the name clashes with the preset {other}"]
     return []
+
+
+def _semantic(draft: PresetDraft) -> tuple:
+    """A draft's meaning for change detection: blank text equals absent text."""
+    def text(value: object) -> object:
+        return _optional_text(value) if isinstance(value, str) else value
+
+    return (
+        text(draft.description), draft.max_height, draft.max_width,
+        [
+            (s.model, s.channels, s.max_height, s.max_width, text(s.source), text(s.notes))
+            for s in draft.stages
+        ],
+    )
 
 
 def _limit_ok(value: object) -> bool:
@@ -638,7 +700,7 @@ def _atomic_write_json(path: Path, content: dict) -> None:
     half-written preset.
     """
     text = json.dumps(content, indent=2, ensure_ascii=False) + "\n"
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".preset-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(text)

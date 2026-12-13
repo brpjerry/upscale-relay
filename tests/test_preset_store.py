@@ -455,7 +455,7 @@ def test_parse_limit():
     assert parse_limit("default") is DEFAULT
     assert parse_limit("None") is None
     assert parse_limit(" 720 ") == 720
-    for bad in ("0", "-1", "1.5", "abc", ""):
+    for bad in ("0", "-1", "1.5", "abc", "", "\u00b2"):
         with pytest.raises(ValueError):
             parse_limit(bad)
 
@@ -478,3 +478,91 @@ def test_core_imports_without_qt_onnxruntime_or_relay_server():
         "assert not bad, bad\n"
     )
     subprocess.run([sys.executable, "-c", code], cwd=ROOT, check=True)
+
+
+# Bugs caught: 0, False positives: 0
+def test_batch_save_applies_chained_renames_and_refuses_swaps(models):
+    for name in ("A", "B", "Draft", "Final"):
+        _write(models / f"{name}.multi.json", {"description": name, "stages": [{"model": UP2}]})
+    store = PresetStore(models)
+
+    draft, final = store.load("Draft"), store.load("Final")
+    draft.name, final.name = "Final", "Archive"
+    assert [r.action for r in store.save_changes([draft, final])] == ["renamed", "renamed"]
+    assert _read(models / "Final.multi.json")["description"] == "Draft"
+    assert _read(models / "Archive.multi.json")["description"] == "Final"
+
+    a, b = store.load("A"), store.load("B")
+    a.name, b.name = "B", "A"
+    assert [r.action for r in store.save_changes([a, b])] == ["skipped", "skipped"]
+    assert _read(models / "A.multi.json")["description"] == "A"
+    assert _read(models / "B.multi.json")["description"] == "B"
+
+
+# Bugs caught: 0, False positives: 0
+def test_skipped_rename_keeps_its_old_name_taken(models):
+    _write(models / "Old.multi.json", {"stages": [{"model": UP2}]})
+    store = PresetStore(models)
+
+    bad_rename = store.load("Old")
+    bad_rename.name = "New"
+    bad_rename.stages[0].channels = "chroma"  # invalid on a 2x model
+    claim = PresetDraft(name="old", stages=[StageDraft(model=UP4)])
+
+    assert [r.action for r in store.save_changes([bad_rename, claim])] == ["skipped", "skipped"]
+    assert [p.name for p in models.glob("*.multi.json")] == ["Old.multi.json"]
+
+
+# Bugs caught: 0, False positives: 0
+def test_blank_text_on_an_untouched_preset_is_not_an_edit(models):
+    path = _write(models / "Plain.multi.json",
+                  {"name": "label", "stages": [{"model": UP2, "notes": ""}]})
+    before = path.read_bytes()
+    store = PresetStore(models)
+
+    draft = store.load("Plain")
+    draft.description = "   "
+    draft.stages[0].source = ""
+    draft.stages[0].notes = " "
+
+    assert not draft.is_modified
+    assert store.save(draft).action == "unchanged"
+    assert path.read_bytes() == before
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("model", ["./2x_Up.onnx", ".\\2x_Up.onnx", "2x_Up.onnx/", "bad\x00.onnx",
+                                   "/abs/2x_Up.onnx", "C:\\m\\2x_Up.onnx", "2x_Up.json"])
+def test_stage_models_must_be_plain_onnx_file_names(models, model):
+    store = PresetStore(models)
+    assert store.validate(PresetDraft(name="P", stages=[StageDraft(model=model)]))
+    assert store.model_scale(model) is None
+
+
+# Bugs caught: 0, False positives: 0
+def test_longest_valid_name_can_be_saved(models):
+    name = "x" * (255 - len(".multi.json"))
+    store = PresetStore(models)
+
+    assert store.save(PresetDraft(name=name, stages=[StageDraft(model=UP2)])).action == "created"
+    assert _validate_name(store, name + "x")
+
+
+# Bugs caught: 0, False positives: 0
+def test_unreadable_sidecar(models):
+    _write(models / "2x_Up.json", "{broken")
+    store = PresetStore(models)
+
+    assert {m.file: m.scale for m in store.list_models()}[UP2] is None
+    assert store.model_scale(UP2) is None
+    assert store.validate(PresetDraft(name="P", stages=[StageDraft(model=UP2)])) == [
+        "stage 1: cannot read the manifest of 2x_Up.onnx"
+    ]
+
+
+# Bugs caught: 0, False positives: 0
+def test_validate_recognizes_its_own_file_through_another_path_spelling(models, monkeypatch):
+    _write(models / "Mine.multi.json", {"stages": [{"model": UP2}]})
+    monkeypatch.chdir(models.parent)
+    draft = PresetStore(models.name).load("Mine")
+    assert PresetStore(models.resolve()).validate(draft) == []
