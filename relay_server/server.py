@@ -36,6 +36,7 @@ from relay_protocol import (
     parse_handshake,
     read_packet,
 )
+from upscale_cli.auto_config import AUTO_MODEL_NAME, AutoConfig, auto_status
 from upscale_cli.encode import (
     DEFAULT_LOSSLESS_HEVC_PROFILE,
     LOSSLESS_HEVC_PROFILES,
@@ -52,6 +53,7 @@ from upscale_cli.manifest import (
 
 from .display_mapping import DisplayMapper
 from .mdns import MdnsAdvertiser
+from .pipeline import AutoPreset
 from .session import Session, State
 from .library import SORT_KEYS as LIBRARY_SORT_KEYS, LibraryPathError, MediaLibrary
 
@@ -113,6 +115,33 @@ def discover_models(models_dir: str) -> dict[str, dict]:
     return out
 
 
+def discover_auto(
+    models_dir: str, models_info: dict[str, dict],
+) -> tuple[dict[str, dict], AutoConfig | None]:
+    """Load ``<models_dir>/auto.json`` against the models ``discover_models`` found.
+
+    Returns the models to advertise and the Auto table, or ``None`` when Auto
+    is not advertised: no file (silently), or an invalid file or missing model
+    (logged with the messages from ``upscale_cli.auto_config``). While Auto is
+    advertised its name is reserved like ``passthrough``, so a model named
+    ``Auto`` is dropped with a warning.
+    """
+    status = auto_status(models_dir, models_info)
+    for message in status.messages:
+        log.warning("%s", message)
+    if not status.enabled:
+        return models_info, None
+    reserved = models_info.get(AUTO_MODEL_NAME)
+    if reserved is not None:
+        log.warning(
+            "skipping %s: the name %r is reserved for the Auto preset",
+            Path(reserved["path"]).name, AUTO_MODEL_NAME,
+        )
+        models_info = {n: i for n, i in models_info.items() if n != AUTO_MODEL_NAME}
+    log.info("Auto enabled with %d source-height ranges", len(status.config.ranges))
+    return models_info, status.config
+
+
 # Control WebSocket ping interval. aiohttp waits half of it for the pong, so a
 # dead control connection is noticed within 1.5x this. Clients size their
 # GET /status polling from it (docs/PROTOCOL.md 1.1: this plus
@@ -161,8 +190,10 @@ class RelayServer:
         self.resize_algorithm = resize_algorithm
         self.lossless_hevc_profile = lossless_hevc_profile
         self.seek_discard_max_s = seek_discard_max_s
-        self.models_info = discover_models(models_dir)
+        self.models_info, auto_config = discover_auto(models_dir, discover_models(models_dir))
         self.models = {name: info["path"] for name, info in self.models_info.items()}
+        # The Auto virtual model (capabilities' first entry); None: not offered.
+        self.auto = AutoPreset(auto_config, dict(self.models)) if auto_config else None
         if library_root and library_roots is not None:
             raise ValueError("specify library_root or library_roots, not both")
         configured_roots = library_roots if library_roots is not None else library_root
@@ -358,7 +389,9 @@ class RelayServer:
                         "type": "capabilities",
                         "protocol_version": PROTOCOL_VERSION,
                         "server_name": "upscale-relay",
-                        "models": [
+                        "models": (
+                            [{"name": AUTO_MODEL_NAME, "auto": True}] if self.auto else []
+                        ) + [
                             {
                                 "name": n,
                                 "scale_factor": i["scale_factor"],
@@ -408,7 +441,7 @@ class RelayServer:
                         }))
                         continue
                     session = Session(
-                        ws, self.models, ep=self.ep, library=self.library,
+                        ws, self.models, ep=self.ep, library=self.library, auto=self.auto,
                         default_resize_algorithm=self.resize_algorithm,
                         lossless_hevc_profile=self.lossless_hevc_profile,
                         seek_discard_max_s=self.seek_discard_max_s,
@@ -635,7 +668,9 @@ class RelayServer:
             "lossless_hevc_profile": self.lossless_hevc_profile,
             "restart_required": self.native_teardown_error is not None,
             "native_teardown_error": self.native_teardown_error,
-            "models": list(self.models_info) + ["passthrough"],
+            "models": (
+                ([AUTO_MODEL_NAME] if self.auto else []) + list(self.models_info) + ["passthrough"]
+            ),
             "sessions": [s.status() for s in unique.values()],
         })
 

@@ -18,6 +18,10 @@ to download the referenced `.onnx` models in each stage's `source` field.
    the server, or run offline with
    `upscale-cli run input.mkv output.mkv --model /path/to/SD_Anime_Defringe_Grain.multi.json --fit 3840x2160`.
 
+To have the server choose a preset per source resolution, reference it from
+the Auto table (`auto.json` in the models directory; see
+`docs/SERVER_LINUX.md`), which clients select as "Auto".
+
 ## Resolution guards (`max_height`)
 
 Each stage (and the preset as a whole) supports an inclusive `max_height`

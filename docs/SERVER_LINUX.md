@@ -77,7 +77,12 @@ journalctl --user -u upscale-relay-server -f
 The user unit runs `relay-server --models-dir
 ~/.local/share/upscale-relay/models`. TensorRT engines are cached beside the
 models, in `models/.trt_cache`; with a read-only models folder the engine is
-rebuilt at every session start instead. `systemctl --user stop` (SIGTERM) shuts
+rebuilt at every session start instead. The optional Auto table,
+`models/auto.json` (which model or preset each source-height range uses, for
+clients that pick "Auto"), lives in the same folder and is read at startup.
+Manage it with the tray's "Presets & Auto" window or `upscale-cli auto`, not
+by hand; an invalid file, or one naming a missing model, disables Auto with a
+warning in the journal. `systemctl --user stop` (SIGTERM) shuts
 the server down cleanly: sessions close and the mDNS advertisement is withdrawn. Further options go in
 `~/.config/upscale-relay/server.env`:
 
