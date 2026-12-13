@@ -264,7 +264,7 @@ def parse_bound(value: int | str | None) -> int | None:
         text = value.strip()
         if text.lower() == ABOVE:
             return None
-        if not text.isdigit():
+        if not (text.isascii() and text.isdigit()):
             raise AutoConfigError(f"a range bound must be a number of lines or {ABOVE!r}, got {value!r}")
         value = int(text)
     return _check_bound(value)
@@ -276,6 +276,7 @@ def set_range(config: AutoConfig, bound: int | str | None, model: str) -> AutoCo
     Adding the first bounded range to an empty table also adds
     ``above -> passthrough``. Model availability is not checked.
     """
+    check_auto_config(config)
     height = parse_bound(bound)
     model = _check_model(model)
     ranges = list(config.ranges)
@@ -302,6 +303,7 @@ def unset_range(config: AutoConfig, bound: int | str | None) -> AutoConfig:
     ``"above"`` cannot be removed while bounded ranges exist: it is reset to
     passthrough instead. Removing the only remaining range empties the table.
     """
+    check_auto_config(config)
     height = parse_bound(bound)
     ranges = list(config.ranges)
     if height is None:
@@ -373,8 +375,14 @@ def _sar(sample_aspect_ratio: Fraction | int | None) -> Fraction:
     return sar if sar > 0 else Fraction(1)
 
 
+def _check_source(width: int, height: int) -> None:
+    if width <= 0 or height <= 0:
+        raise ValueError("source dimensions must be positive")
+
+
 def equivalent_height(width: int, height: int, sample_aspect_ratio: Fraction | int | None = None) -> int:
     """The 16:9 height a source counts as: 1920x800 -> 1080, 1440x1080 -> 1080."""
+    _check_source(width, height)
     displayed_width = width * _sar(sample_aspect_ratio)
     return max(height, round(displayed_width * 9 / 16))
 
@@ -402,6 +410,7 @@ def output_scale(
     """Scale from a frame, in its displayed shape, to its fit/cover size in ``display``."""
     if fit_mode not in FIT_MODES:
         raise ValueError(f"unknown fit mode {fit_mode!r}")
+    _check_source(width, height)
     display_w, display_h = display
     if display_w <= 0 or display_h <= 0:
         raise ValueError("display dimensions must be positive")

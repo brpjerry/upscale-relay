@@ -277,6 +277,41 @@ def test_editing_operations_keep_a_valid_ordered_table():
 
 
 # Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        AutoConfig((AutoRange(720, "A"),)),                                       # no "above"
+        AutoConfig((AutoRange(None, "A"), AutoRange(720, "B"))),                  # "above" first
+        AutoConfig((AutoRange(720, "A"), AutoRange(480, "B"), AutoRange(None, "C"))),  # unordered
+    ],
+)
+def test_editing_a_malformed_table_raises_instead_of_guessing(malformed):
+    for edit in (
+        lambda: set_range(malformed, 600, "X"),
+        lambda: set_range(malformed, "above", "X"),
+        lambda: unset_range(malformed, "above"),
+        lambda: unset_range(malformed, 720),
+    ):
+        with pytest.raises(AutoConfigError):
+            edit()
+
+
+# Bugs caught: 0, False positives: 0
+def test_bad_bounds_and_selection_arguments_raise_clear_errors(models):
+    with pytest.raises(AutoConfigError):
+        set_range(AutoConfig(), "\u00b2", "FH")  # a Unicode digit int() refuses
+    spec = load_model_spec(models / "HD_DE.multi.json")
+    for bad in (
+        lambda: trim_stages(spec, 1280, 720, (1920, 1080), "stretch"),
+        lambda: trim_stages(spec, 1280, 720, (0, 1080)),
+        lambda: trim_stages(spec, 0, 720, (1920, 1080)),
+        lambda: lookup_range(REFERENCE, 1280, -1),
+    ):
+        with pytest.raises(ValueError):
+            bad()
+
+
+# Bugs caught: 0, False positives: 0
 def test_writer_round_trips_refuses_invalid_and_deletes_empty(models, monkeypatch):
     path = auto_config_path(models)
     write_auto_config(models, REFERENCE)
