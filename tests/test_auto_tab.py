@@ -1,4 +1,4 @@
-"""Offscreen coverage for the Auto tab of the tray's "Presets & Auto" window."""
+"""Offscreen coverage for the Auto tab of the tray's Configure window."""
 
 from __future__ import annotations
 
@@ -31,11 +31,12 @@ CLEAN1 = "1x_Clean.onnx"
 def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("UPSCALE_RELAY_LOCK_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("RELAY_GUI_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setattr(autostart, "is_supported", lambda: False)
 
     # The window must never open a nested modal loop (CLAUDE.md hard rule).
     def no_modal(*_args, **_kwargs):
-        raise AssertionError("modal exec() from the presets window")
+        raise AssertionError("modal exec() from the Configure window")
 
     monkeypatch.setattr(QDialog, "exec", no_modal)
     monkeypatch.setattr(QMessageBox, "exec", no_modal)
@@ -73,10 +74,10 @@ def tray(app, settings, monkeypatch):
 
     monkeypatch.setattr(tray, "restart", restart)
     yield tray
-    if tray.presets_window is not None:
-        tray.presets_window.release()
-        tray.presets_window.close()
-        tray.presets_window.deleteLater()
+    if tray.config_window is not None:
+        tray.config_window.release()
+        tray.config_window.close()
+        tray.config_window.deleteLater()
     tray.tray.hide()
 
 
@@ -95,8 +96,8 @@ def _type(edit, text: str) -> None:
 
 
 def _auto_tab(tray: TrayApp) -> AutoTab:
-    tray.open_presets()
-    window = tray.presets_window
+    tray.open_config()
+    window = tray.config_window
     tab = window.tab_widget.widget(window.tab_widget.count() - 1)
     assert isinstance(tab, AutoTab)
     assert window.tab_widget.tabText(window.tab_widget.count() - 1) == "Auto"
@@ -107,7 +108,7 @@ def _save(tray: TrayApp) -> bool:
     """Press Save and restart inside a running loop (the restart is a task)."""
 
     async def press():
-        result = tray.presets_window.save()
+        result = tray.config_window.save()
         await asyncio.sleep(0)
         return result
 
@@ -130,7 +131,7 @@ def _pick(tab: AutoTab, index: int, name: str) -> None:
 
 
 def _select_preset(tray: TrayApp, name: str) -> None:
-    presets = tray.presets_window.presets_tab
+    presets = tray.config_window.presets_tab
     presets.preset_list.setCurrentRow(presets.preset_names().index(name))
 
 
@@ -155,7 +156,7 @@ def test_loads_table_edits_and_saves_ranges(tray, models):
     tab.rows[1].spin.setValue(720)
     _pick(tab, 1, "4x_Big")
     _pick(tab, 2, "1x_Clean")
-    assert tab.has_changes() and tray.presets_window.has_changes()
+    assert tab.has_changes() and tray.config_window.has_changes()
     assert _save(tray)
     assert _read(models / "auto.json") == {"ranges": [
         {"max_height": 479, "model": "Anime"},
@@ -164,7 +165,7 @@ def test_loads_table_edits_and_saves_ranges(tray, models):
     ]}
     assert tray.restarts == [True]
     assert not tab.has_changes()
-    assert "Saved auto.json" in tray.presets_window.result_label.text()
+    assert "Saved auto.json" in tray.config_window.result_label.text()
 
 
 # Bugs caught: 0, False positives: 0
@@ -203,7 +204,7 @@ def test_emptying_the_table_deletes_the_file(tray, models):
     assert _save(tray)
     assert not (models / "auto.json").exists()
     assert tray.restarts == [True]
-    assert "Deleted auto.json" in tray.presets_window.result_label.text()
+    assert "Deleted auto.json" in tray.config_window.result_label.text()
 
 
 # Bugs caught: 0, False positives: 0
@@ -222,11 +223,11 @@ def test_missing_model_is_shown_and_untouched_file_survives_other_saves(tray, mo
     assert not tab.has_changes()
     # An unrelated preset edit saves; auto.json keeps its exact bytes.
     _select_preset(tray, "Anime")
-    _type(tray.presets_window.presets_tab.description_edit, "edited")
+    _type(tray.config_window.presets_tab.description_edit, "edited")
     assert _save(tray)
     assert _read(models / "Anime.multi.json")["description"] == "edited"
     assert (models / "auto.json").read_text(encoding="utf-8") == original
-    assert "auto.json" not in tray.presets_window.result_label.text()
+    assert "auto.json" not in tray.config_window.result_label.text()
 
 
 # Bugs caught: 0, False positives: 0
@@ -242,7 +243,7 @@ def test_malformed_file_shows_generic_note_and_survives_other_saves(tray, models
     assert tab.note_label.text() == INVALID_MESSAGE
     assert not tab.has_changes()
     _select_preset(tray, "Anime")
-    _type(tray.presets_window.presets_tab.description_edit, "edited")
+    _type(tray.config_window.presets_tab.description_edit, "edited")
     assert _save(tray)
     assert (models / "auto.json").read_text(encoding="utf-8") == content
     # Building a new table replaces the invalid file.
@@ -259,7 +260,7 @@ def test_renaming_a_used_preset_marks_the_range_missing_before_saving(tray, mode
     ]})
     tab = _auto_tab(tray)
     _select_preset(tray, "Anime")
-    _type(tray.presets_window.presets_tab.name_edit, "Anime_v2")
+    _type(tray.config_window.presets_tab.name_edit, "Anime_v2")
     # Live: the old name is gone from the window, the new one is offered.
     assert _rows(tab) == [(479, "Anime (missing)"), (None, "Passthrough")]
     assert tab.rows[0].combo.findData("Anime_v2") >= 0
@@ -278,7 +279,7 @@ def test_invalid_auto_edit_is_not_written_while_a_preset_edit_is(tray, models):
     tab.rows[1].spin.setValue(400)  # below the previous range's bound
     assert "Cannot be saved yet: range bounds must be in strictly ascending order" == tab.note_label.text()
     _select_preset(tray, "Anime")
-    _type(tray.presets_window.presets_tab.description_edit, "edited")
+    _type(tray.config_window.presets_tab.description_edit, "edited")
     assert _save(tray)
     assert tray.restarts == [True]
     assert _read(models / "Anime.multi.json")["description"] == "edited"
@@ -286,7 +287,7 @@ def test_invalid_auto_edit_is_not_written_while_a_preset_edit_is(tray, models):
     # The Auto edit stays pending and marked, and the report names it.
     assert tab.has_changes()
     assert tab.note_label.text().startswith("Not saved: range bounds must be in strictly ascending order")
-    result = tray.presets_window.result_label.text()
+    result = tray.config_window.result_label.text()
     assert "auto.json: range bounds must be in strictly ascending order" in result
     # Only the skipped Auto table left: no restart.
     assert not _save(tray)
@@ -296,7 +297,7 @@ def test_invalid_auto_edit_is_not_written_while_a_preset_edit_is(tray, models):
 # Bugs caught: 0, False positives: 0
 def test_auto_validates_against_the_presets_as_the_same_save_leaves_them(tray, models):
     tab = _auto_tab(tray)
-    presets = tray.presets_window.presets_tab
+    presets = tray.config_window.presets_tab
     # An unsaved new preset is offered once it could run.
     presets.new_button.click()
     _type(presets.name_edit, "Fresh")
@@ -326,7 +327,7 @@ def test_auto_validates_against_the_presets_as_the_same_save_leaves_them(tray, m
 # Bugs caught: 0, False positives: 0
 def test_auto_edit_is_skipped_when_its_preset_fails_to_save(tray, models):
     tab = _auto_tab(tray)
-    presets = tray.presets_window.presets_tab
+    presets = tray.config_window.presets_tab
     _select_preset(tray, "Anime")
     _type(presets.name_edit, "Anime_v2")
     tab.add_button.click()
@@ -374,7 +375,7 @@ def test_presets_and_models_the_server_rejects_are_not_offered(tray, models):
     assert _read(models / "auto.json")["ranges"][0]["model"] == "Anime"
     assert "uses 'Chroma2x', which was not found" in tab.note_label.text()
     # An unsaved draft the Presets tab cannot save is not offered.
-    presets = tray.presets_window.presets_tab
+    presets = tray.config_window.presets_tab
     _select_preset(tray, "Anime")
     _type(presets.name_edit, "Auto")
     assert "Auto" not in tab.choices() and "Anime" not in tab.choices()
@@ -383,7 +384,7 @@ def test_presets_and_models_the_server_rejects_are_not_offered(tray, models):
 # Bugs caught: 0, False positives: 0
 def test_fixing_the_presets_tab_replaces_a_stale_not_saved_note(tray, models):
     tab = _auto_tab(tray)
-    presets = tray.presets_window.presets_tab
+    presets = tray.config_window.presets_tab
     presets.new_button.click()
     _type(presets.name_edit, "Fresh")
     presets.add_stage_button.click()
@@ -406,7 +407,7 @@ def test_fixing_the_presets_tab_replaces_a_stale_not_saved_note(tray, models):
 # Bugs caught: 0, False positives: 0
 def test_a_clashing_draft_does_not_hide_the_saved_preset(tray, models):
     tab = _auto_tab(tray)
-    presets = tray.presets_window.presets_tab
+    presets = tray.config_window.presets_tab
     presets.new_button.click()
     _type(presets.name_edit, "anime")  # clashes with the saved Anime preset
     presets.add_stage_button.click()

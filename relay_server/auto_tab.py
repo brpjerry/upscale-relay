@@ -1,4 +1,4 @@
-"""The "Auto" tab of the tray's "Presets & Auto" window: edit ``auto.json``.
+"""The "Auto" tab of the tray's Configure window: edit ``auto.json``.
 
 The table is an ordered list of ranges, each "Up to [N] lines → [model]",
 ending with "Above → [model]". Each dropdown offers Passthrough, the presets

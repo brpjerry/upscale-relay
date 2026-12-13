@@ -17,7 +17,8 @@ from PySide6.QtWidgets import QApplication
 
 from relay_server import autostart, tray as tray_module, user_service
 from relay_server.instance_lock import TRAY_LOCK_NAME, acquire_instance_lock
-from relay_server.tray import ConfigDialog, TrayApp
+from relay_server.config_window import ConfigWindow
+from relay_server.tray import ServerTab, TrayApp
 from relay_server.user_service import (
     ServiceError,
     ServiceSettings,
@@ -130,20 +131,20 @@ def test_values_systemd_would_run_together_are_refused(value):
 def test_pane_edits_server_env_and_keeps_options_it_does_not_show(app, env_file):
     env_file.write_text(
         "RELAY_SERVER_ARGS=--library /srv/a --ep tensorrt --seek-discard-max-s 2 -v\n")
-    dialog = ConfigDialog(ServiceSettings(env_file))
+    tab = ServerTab(ServiceSettings(env_file))
     try:
         # The provider list must not depend on an onnxruntime in this process.
-        assert dialog.ep_combo.currentText() == "tensorrt"
-        assert not dialog.models_edit.isEnabled()
-        applied = []
-        dialog.applied.connect(lambda: applied.append(True))
-        dialog.port_spin.setValue(9000)
-        dialog.mdns_check.setChecked(False)
-        dialog.library_list.addItem("/srv/My Shows")
-        dialog._on_apply()
-        assert applied == [True]
+        assert tab.ep_combo.currentText() == "tensorrt"
+        assert not tab.models_edit.isEnabled()
+        assert not tab.has_changes() and tab.models_dir_pending() is None
+        tab.port_spin.setValue(9000)
+        tab.mdns_check.setChecked(False)
+        tab.library_list.addItem("/srv/My Shows")
+        assert tab.has_changes()
+        assert tab.save().saved == ["Saved server settings"]
+        assert not tab.has_changes()
     finally:
-        dialog.deleteLater()
+        tab.deleteLater()
     assert parse_args_value(env_file.read_text()) == [
         "--library", "/srv/a", "--library", "/srv/My Shows", "--ep", "tensorrt",
         "--port", "9000", "--no-mdns", "--seek-discard-max-s", "2", "-v",
@@ -154,15 +155,20 @@ def test_pane_edits_server_env_and_keeps_options_it_does_not_show(app, env_file)
 def test_unreadable_server_env_is_never_overwritten(app, env_file):
     broken = 'RELAY_SERVER_ARGS=--library "/srv/unbalanced\n'
     env_file.write_text(broken)
-    dialog = ConfigDialog(ServiceSettings(env_file))
+    settings = ServiceSettings(env_file)
+    window = ConfigWindow(settings, ServerTab(settings))
     try:
-        dialog.set_server_status("Running", "")
-        assert not dialog.apply_button.isEnabled()
-        assert str(env_file) in dialog.error_label.text()
-        dialog.apply_button.setEnabled(True)
-        dialog._on_apply()
+        window.reload()
+        window.set_server_status("Running", "")
+        assert not window.save_button.isEnabled()
+        assert str(env_file) in window.error_label.text()
+        # Even a save that got through is refused by the tab itself.
+        window.server_tab.port_spin.setValue(9000)
+        report = window.server_tab.save()
+        assert not report.saved and str(env_file) in report.skipped[0]
     finally:
-        dialog.deleteLater()
+        window.release()
+        window.deleteLater()
     assert env_file.read_text() == broken
 
 

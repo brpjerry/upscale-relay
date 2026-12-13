@@ -143,6 +143,41 @@ def build(dark: bool, accent: str = DEFAULT_ACCENT) -> Theme:
     )
 
 
+# The server GUI's look: the owner's OLED desktop palette (dotfiles
+# palette/oled.toml), copied here, never read at runtime. True black, a
+# three-step surface ramp for depth, 1px hairlines, small corners, and flat
+# fills only: Qt's 8-bit surfaces band on gradients this close to black. The
+# desktop player never uses it; it keeps build()/apply_theme() above.
+OLED = dict(
+    bg="#000000", bg_raised="#141414", bg_overlay="#1e1e1e",
+    border="#2e2e2e", border_focus="#7a3639",
+    fg="#e8e8e8", fg_dim="#a0a0a0", fg_faint="#5a5a5a",
+    accent="#e9a2a1", accent_fg="#000000", accent_dim="#734948",
+    ok="#7bd88f", warn="#f0b072", err="#f07178", info="#7ac9f7",
+)
+# The palette's derived accent overlays (same colour, this alpha).
+OLED_HOVER, OLED_PRESSED, OLED_SELECTED = 0.14, 0.24, 0.18
+OLED_RADIUS = 4
+
+
+def build_oled() -> Theme:
+    """The OLED palette as a :class:`Theme`, for the custom-painted widgets.
+
+    Its fields are opaque (``QColor`` reads them); the style sheet applies
+    the accent overlays with their real alpha (``_oled_style_sheet``).
+    """
+    o = OLED
+    return Theme(
+        dark=True, bg=o["bg"], surface=o["bg"], raised=o["bg_raised"],
+        hover=o["bg_overlay"], pressed=o["border"], line=o["border"],
+        text=o["fg"], text_dim=o["fg_dim"], text_faint=o["fg_faint"],
+        good=o["ok"], warn=o["warn"], bad=o["err"],
+        accent=o["accent"], accent_hi=mix(o["accent"], "#ffffff", 0.24).name(),
+        accent_soft=mix(o["bg"], o["accent"], OLED_SELECTED).name(),
+        accent_ink=o["accent_fg"],
+    )
+
+
 def accent_for_hue(hue: float, saturation: float = 0.78) -> QColor:
     """A colour of the given hue (0..1) at the brightness all accents share.
 
@@ -415,6 +450,70 @@ QMessageBox {{ background: {t.raised}; }}
 """
 
 
+def _overlay(color: str, alpha: float) -> str:
+    c = QColor(color)
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {round(alpha * 100)}%)"
+
+
+def _oled_style_sheet(t: Theme) -> str:
+    """Rules the OLED variant lays over the shared style sheet (later rules of
+    equal weight win): hairline borders, small corners, accent overlays for
+    hover/pressed/selected, and ``border_focus`` focus rings."""
+    o, r = OLED, OLED_RADIUS
+    hover = _overlay(o["accent"], OLED_HOVER)
+    pressed = _overlay(o["accent"], OLED_PRESSED)
+    selected = _overlay(o["accent"], OLED_SELECTED)
+    return f"""
+/* oled */
+QToolTip {{ background: {o['bg_overlay']}; color: {o['fg']}; border: 1px solid {o['border']}; border-radius: {r}px; }}
+
+QLineEdit, QComboBox, QAbstractSpinBox {{ background: {o['bg_overlay']}; border: 1px solid {o['border']}; border-radius: {r}px; }}
+QLineEdit:hover, QComboBox:hover, QComboBox:on, QAbstractSpinBox:hover {{ background: {o['bg_overlay']}; border-color: {o['accent_dim']}; }}
+QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus {{ background: {o['bg_overlay']}; border-color: {o['border_focus']}; }}
+QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled {{ background: {o['bg_raised']}; color: {o['fg_faint']}; border-color: {o['border']}; }}
+QComboBox QAbstractItemView {{ background: {o['bg_raised']}; border: 1px solid {o['border']}; border-radius: {r}px;
+    selection-background-color: {hover}; selection-color: {o['fg']}; }}
+QComboBox QAbstractItemView::item {{ border-radius: {r}px; }}
+
+QPushButton {{ background: {o['bg_raised']}; color: {o['fg']}; border: 1px solid {o['border']}; border-radius: {r}px; }}
+QPushButton:hover {{ background: {hover}; border-color: {o['accent_dim']}; }}
+QPushButton:pressed {{ background: {pressed}; border-color: {o['accent_dim']}; }}
+QPushButton:focus {{ border-color: {o['border_focus']}; }}
+QPushButton:disabled {{ background: {o['bg']}; color: {o['fg_faint']}; border-color: {o['border']}; }}
+QPushButton[primary="true"] {{ background: palette(highlight); color: palette(highlighted-text); border: 1px solid palette(highlight); }}
+QPushButton[primary="true"]:hover {{ background: palette(link); border-color: palette(link); }}
+QPushButton[primary="true"]:pressed {{ background: {o['accent_dim']}; color: {o['fg']}; border-color: {o['accent_dim']}; }}
+QPushButton[primary="true"]:focus {{ border-color: {o['border_focus']}; }}
+QPushButton[primary="true"]:disabled {{ background: {o['accent_dim']}; color: {o['bg']}; border-color: {o['accent_dim']}; }}
+
+QTabWidget::pane {{ border: 0; border-top: 1px solid {o['border']}; }}
+QTabBar::tab {{ border-radius: {r}px; color: {o['fg_dim']}; }}
+QTabBar::tab:hover {{ background: {hover}; color: {o['fg']}; }}
+QTabBar::tab:selected {{ background: {selected}; color: {o['accent']}; }}
+QTabBar::tab:disabled {{ color: {o['fg_faint']}; }}
+
+QListWidget, QTreeView {{ background: {o['bg_raised']}; border: 1px solid {o['border']}; border-radius: {r}px; padding: 4px; outline: 0; }}
+QListWidget::item, QTreeView::item {{ min-height: 28px; padding: 0 6px; border-radius: {r}px; color: {o['fg_dim']}; }}
+QListWidget::item:hover, QTreeView::item:hover {{ background: {hover}; color: {o['fg']}; }}
+QListWidget::item:selected, QTreeView::item:selected {{ background: {selected}; color: {o['fg']}; }}
+QListWidget:disabled, QTreeView:disabled {{ color: {o['fg_faint']}; }}
+QHeaderView::section {{ background: {o['bg_raised']}; color: {o['fg_dim']}; border: 0;
+    border-bottom: 1px solid {o['border']}; padding: 4px 6px; font-weight: 600; }}
+
+QScrollBar::handle {{ background: {o['border']}; }}
+QScrollBar::handle:hover {{ background: {o['fg_faint']}; }}
+QProgressBar {{ background: {o['bg_overlay']}; border: 0; border-radius: 3px; min-height: 6px; max-height: 6px; }}
+QProgressBar::chunk {{ background: palette(highlight); border-radius: 3px; }}
+
+QMenu {{ background: {o['bg_raised']}; border: 1px solid {o['border']}; border-radius: {r}px; padding: 4px; }}
+QMenu::item {{ border-radius: {r}px; color: {o['fg']}; }}
+QMenu::item:selected {{ background: {hover}; }}
+QMenu::item:disabled {{ color: {o['fg_faint']}; }}
+QMenu::separator {{ height: 1px; background: {o['border']}; margin: 4px 6px; }}
+QMessageBox {{ background: {o['bg_raised']}; }}
+"""
+
+
 def accent_source() -> QColor:
     return QColor(_accent)
 
@@ -453,6 +552,23 @@ def _install(app: QApplication, dark: bool) -> Theme:
     app.setPalette(_palette(_current))
     app.setStyleSheet(_style_sheet(_current, _assets(_current)))
     _applied = key
+    return _current
+
+
+def apply_oled_theme(app: QApplication) -> Theme:
+    """Install the OLED palette (the server GUI's look) whatever the system
+    light/dark setting; the accent is fixed. The desktop player never calls
+    this: its look stays :func:`apply_theme`'s."""
+    global _current, _applied
+    _current = build_oled()
+    QApplication.setAttribute(Qt.AA_UseStyleSheetPropagationInWidgetStyles, True)
+    if app.style().objectName().lower() != "fusion":
+        app.setStyle("Fusion")
+    app.setPalette(_palette(_current))
+    app.setStyleSheet(_style_sheet(_current, _assets(_current)) + _oled_style_sheet(_current))
+    # A later apply_theme() must install the client's look in full, not
+    # just its palette.
+    _applied = None
     return _current
 
 

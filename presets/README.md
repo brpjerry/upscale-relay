@@ -28,7 +28,7 @@ A preset whose `.onnx` files are not there yet is listed as `missing model:
 ## Making and editing presets
 
 Presets and `auto.json` are meant to be written by tools, not edited by hand.
-Use the tray's **Presets & Auto…** window, or `upscale-cli` on a headless
+Use the Presets and Auto tabs of the tray's **Configure…** window, or `upscale-cli` on a headless
 server (every command takes `--models-dir`, defaulting to
 `~/.local/share/upscale-relay/models` on Linux and `./models` elsewhere):
 

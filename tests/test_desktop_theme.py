@@ -63,6 +63,41 @@ def test_theme_mode_switches_palette_and_persists(window):
     assert window.settings.theme_mode == "light"
 
 
+# Bugs caught: 0, False positives: 0
+def test_desktop_look_is_unchanged_by_the_server_guis_oled_variant():
+    # The server GUI's OLED palette is a separate variant: the player keeps
+    # exactly this look (pinned), and installing it after the OLED variant
+    # leaves nothing of the OLED rules behind.
+    app = QApplication.instance() or QApplication([])
+    assert theme.build(True) == theme.Theme(
+        dark=True, bg="#0c0d10", surface="#121419", raised="#191c22", hover="#1f232b",
+        pressed="#272c36", line="#20242c", text="#eef0f4", text_dim="#9ba2af",
+        text_faint="#636a78", good="#4fd6a2", warn="#f2b866", bad="#ff7676",
+        accent="#8b7dff", accent_hi="#a79cff", accent_soft="#252340", accent_ink="#0c0d10",
+    )
+    assert theme.build(False) == theme.Theme(
+        dark=False, bg="#f5f6f8", surface="#eceef2", raised="#ffffff", hover="#e2e5eb",
+        pressed="#d3d7df", line="#d9dce3", text="#15171b", text_dim="#555c69",
+        text_faint="#878e9b", good="#1c9a6b", warn="#b27610", bad="#d24444",
+        accent="#4731ff", accent_hi="#3323b8", accent_soft="#d2cff9", accent_ink="#ffffff",
+    )
+    previous_accent = theme.accent_source()
+    try:
+        theme.apply_oled_theme(app)
+        assert app.palette().color(QPalette.Window) == QColor("#000000")
+        dark = theme.apply_theme(app, "dark", theme.DEFAULT_ACCENT)
+        assert dark == theme.build(True) and theme.current() == dark
+        palette = app.palette()
+        assert palette.color(QPalette.Window) == QColor("#0c0d10")
+        assert palette.color(QPalette.Text) == QColor("#eef0f4")
+        assert palette.color(QPalette.Highlight) == QColor(theme.DEFAULT_ACCENT)
+        assert app.styleSheet() == theme._style_sheet(dark, theme._assets(dark))
+        # The accent still follows the user's choice afterwards.
+        assert theme.set_accent(app, "#4fd68f").accent == "#4fd68f"
+    finally:
+        theme.apply_theme(app, "auto", previous_accent)
+
+
 def test_icons_render_in_the_requested_colour():
     QApplication.instance() or QApplication([])
     image = theme.icon_pixmap(Icons.stop, "#ff0000", 24, 2.0).toImage()

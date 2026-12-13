@@ -4,11 +4,12 @@ with a StatusNotifierItem tray).
 Double-clicking the frozen ``upscale-relay-server-gui.exe`` (or running
 ``relay-server-gui``) starts the server with the last-saved configuration and
 drops an icon in the notification area.
-The tray menu opens a configuration pane (execution provider, control port,
-media library folders, models folder, mDNS) that restarts the listeners in place
-when applied, and the "Presets & Auto" window (``presets_window.py``, Auto
-tab in ``auto_tab.py``) that edits the models folder's presets and Auto table
-and restarts the server when it saves.
+The tray menu's "Configure…" (or a click on the icon) opens one tabbed window
+(``config_window.py``): Server (execution provider, control port, media library
+folders, models folder, mDNS, logging, sign-in start; :class:`ServerTab`),
+Presets (``presets_window.py``) and Auto (``auto_tab.py``). Its one Save and
+restart writes every tab's edits and restarts the server in place. The whole
+GUI uses the OLED palette (``desktop_client.theme.apply_oled_theme``).
 
 On Linux with the packaged systemd user unit installed, the tray controls that
 service instead of running a server itself (``user_service.py``): it attaches
@@ -49,10 +50,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-# The look is the desktop client's: its palette/style sheet and custom-painted
-# controls are imported, not copied, so the two stay in step. Both modules are
-# Qt-only (no mpv), which is what keeps the server GUI free of the client's
-# other dependencies — tests/test_server_tray.py holds that line.
+# The desktop client's style sheet and custom-painted controls are imported,
+# not copied, so the two stay in step; the server GUI lays the OLED palette
+# over them. Both modules are Qt-only (no mpv), which is what keeps the server
+# GUI free of the client's other dependencies — tests/test_server_tray.py
+# holds that line.
 from desktop_client import theme
 from desktop_client.theme import Icons
 from desktop_client.widgets import FlatSwitch, Spinner, StatusDot, WheelGuard
@@ -66,8 +68,8 @@ from .instance_lock import (
     acquire_instance_lock,
 )
 from .logo import make_icon, paint_logo  # noqa: F401  (re-exported; tests import from here)
-from .auto_tab import AutoTab
-from .presets_window import PresetsWindow
+from .config_window import ConfigWindow
+from .presets_window import TabSaveReport
 from .display_mapping import DisplayMapper
 from .server import RelayServer
 from .server_id import load_or_create_server_id
@@ -91,30 +93,10 @@ _console_stderr = None
 _LOG_MAX_BYTES = 8 * 1024 * 1024
 _LOG_BACKUPS = 3
 
-_STYLE_MARK = "/* relay-server */"
-
-
-def _style_sheet(t: theme.Theme) -> str:
-    """Rules for the stock widgets only this GUI uses (the client has neither)."""
-    return f"""
-{_STYLE_MARK}
-QListWidget {{ background: {t.raised}; border: 0; border-radius: {theme.RADIUS_SMALL}px; padding: 4px; outline: 0; }}
-QListWidget::item {{ min-height: 28px; padding: 0 6px; border-radius: {theme.RADIUS_SMALL}px; color: {t.text_dim}; }}
-QListWidget::item:hover {{ background: {t.hover}; color: {t.text}; }}
-QListWidget::item:selected {{ background: palette(alternate-base); color: {t.text}; }}
-QProgressBar {{ background: {t.pressed}; border: 0; border-radius: 3px; min-height: 6px; max-height: 6px; }}
-QProgressBar::chunk {{ background: palette(highlight); border-radius: 3px; }}
-"""
-
-
 def apply_theme(app: QApplication) -> theme.Theme:
-    """Install the client theme, following the system light/dark setting."""
-    t = theme.apply_theme(app, "auto")
-    # A light/dark switch installs a fresh client style sheet; ours rides on it.
-    sheet = app.styleSheet()
-    if _STYLE_MARK not in sheet:
-        app.setStyleSheet(sheet + _style_sheet(t))
-    return t
+    """Install the OLED black + salmon palette, whatever the system light/dark
+    setting (the style sheet also covers the stock widgets only this GUI uses)."""
+    return theme.apply_oled_theme(app)
 
 
 def _label(text: str = "", role: str | None = None) -> QLabel:
@@ -589,16 +571,16 @@ def _folder_row(edit: QLineEdit, dialog: QWidget) -> QWidget:
     return row
 
 
-class ConfigDialog(QDialog):
-    """Non-modal configuration pane.
+class ServerTab(QWidget):
+    """The Configure window's Server tab (a ``presets_window.WindowTab``).
 
-    Non-modal (``show()``, never ``exec()``) so the qasync loop is never
-    re-entered from a nested modal loop — the same discipline the desktop
-    client follows. ``applied`` fires after the edited values are persisted;
-    the tray app listens for it to restart the server.
+    Edits stay on the form until the window's Save and restart, which calls
+    :meth:`save`; :meth:`has_changes` compares the form with what was loaded.
+    In service mode the values go to the unit's ``server.env`` and the models
+    folder is only displayed.
     """
 
-    applied = Signal()
+    changed = Signal()
 
     def __init__(
         self, settings: ServerSettings | ServiceSettings, parent: QWidget | None = None,
@@ -606,8 +588,9 @@ class ConfigDialog(QDialog):
         super().__init__(parent)
         self._settings = settings
         self._service = isinstance(settings, ServiceSettings)
-        self.setWindowTitle(f"{_APP_NAME} — Configuration")
-        self.setMinimumWidth(480)
+        self._baseline: dict | None = None
+        self._autostart_loaded = False
+        self._loading = False
         self.status_dot = StatusDot()
         self.status_label = _label("Stopped")
         self.status_label.setObjectName("heading")
@@ -642,7 +625,7 @@ class ConfigDialog(QDialog):
         self.autostart_check = FlatSwitch(autostart.sign_in_label())
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setContentsMargins(4, 8, 4, 0)
         layout.setSpacing(10)
 
         status_row = QHBoxLayout()
@@ -681,42 +664,31 @@ class ConfigDialog(QDialog):
             layout.addWidget(self.autostart_check)
         else:
             self.autostart_check.hide()
-        layout.addSpacing(8)
 
         if self._service:
+            layout.addSpacing(8)
             hint = _label(
                 "Saved in server.env for the systemd user service, which logs to the journal.",
                 "faint",
             )
             hint.setToolTip(str(settings.path))
             layout.addWidget(hint)
-        self.error_label = _label()
-        self.error_label.hide()
-        layout.addWidget(self.error_label)
-        layout.addWidget(_label(
-            "Applying settings restarts the server and disconnects active playback.", "faint",
-        ))
-        self.apply_button = QPushButton("Apply and restart")
-        self.apply_button.setProperty("primary", True)
-        self.apply_button.setDefault(True)
-        self.apply_button.clicked.connect(self._on_apply)
-        close_button = QPushButton("Close")
-        close_button.setAutoDefault(False)
-        close_button.clicked.connect(self.hide)
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        buttons.addWidget(close_button)
-        buttons.addWidget(self.apply_button)
-        layout.addLayout(buttons)
 
-        # Kept on the instance: a wheel turn over the pane must not change a value.
+        self.ep_combo.currentTextChanged.connect(self._edited)
+        self.port_spin.valueChanged.connect(self._edited)
+        self.library_list.model().rowsInserted.connect(self._edited)
+        self.library_list.model().rowsRemoved.connect(self._edited)
+        self.models_edit.textChanged.connect(self._edited)
+        for switch in (self.mdns_check, self.logging_check, self.autostart_check):
+            switch.toggled.connect(self._edited)
+
+        # Kept on the instance: a wheel turn over the tab must not change a value.
         self._wheel_guard = WheelGuard(self)
         self.load()
 
     def set_server_status(self, status: str, address: str, busy: bool = False) -> None:
         self.status_label.setText(status)
         self.address_label.setText(address)
-        self.apply_button.setEnabled(not busy and not (self._service and self._settings.error))
         self.busy_spinner.setVisible(busy)
         if busy:
             self.status_dot.set_state("warn")
@@ -727,27 +699,113 @@ class ConfigDialog(QDialog):
         else:
             self.status_dot.set_state("text_faint")
 
+    # -- WindowTab -------------------------------------------------------------
+
+    def reload(self, _models_dir: str | None = None) -> None:
+        self.load()
+
     def load(self) -> None:
-        """Populate the fields from the persisted settings."""
+        """Populate the fields from the persisted settings; drops edits."""
+        s = self._settings
+        self._loading = True
+        try:
+            if self._service:
+                s.load()
+                if self.ep_combo.findText(s.ep) < 0:
+                    self.ep_combo.addItem(s.ep)
+            self.ep_combo.setCurrentText(s.ep)
+            self.port_spin.setValue(s.port)
+            self.library_list.clear()
+            self.library_list.addItems(s.library_dirs)
+            self.models_edit.setText(str(s.models_dir))
+            self.mdns_check.setChecked(s.mdns)
+            self.logging_check.setChecked(s.file_logging)
+            self._autostart_loaded = autostart.is_enabled()
+            self.autostart_check.setChecked(self._autostart_loaded)
+        finally:
+            self._loading = False
+        self._baseline = self._values()
+        self.changed.emit()
+
+    def has_changes(self) -> bool:
+        return self._values() != self._baseline
+
+    def models_dir_pending(self) -> str | None:
+        """The models folder typed but not yet saved (in-process mode), else None."""
+        if self._service or self._baseline is None:
+            return None
+        typed = self.models_edit.text().strip()
+        return typed if typed != self._baseline["models_dir"] else None
+
+    def save(self) -> TabSaveReport:
+        report = TabSaveReport()
         s = self._settings
         if self._service:
-            s.load()
-            self._show_error(s.error)
-            if self.ep_combo.findText(s.ep) < 0:
-                self.ep_combo.addItem(s.ep)
-        self.ep_combo.setCurrentText(s.ep)
-        self.port_spin.setValue(s.port)
-        self.library_list.clear()
-        self.library_list.addItems(s.library_dirs)
-        self.models_edit.setText(s.models_dir)
-        self.mdns_check.setChecked(s.mdns)
-        self.logging_check.setChecked(s.file_logging)
-        self._autostart_loaded = autostart.is_enabled()
-        self.autostart_check.setChecked(self._autostart_loaded)
+            s.load()  # options added by hand while the window was open survive
+            if s.error:
+                report.skipped.append(f"Server settings: {s.error}")
+                return report
+        values = self._values()
+        s.ep = values["ep"]
+        s.port = values["port"]
+        s.library_dirs = values["library_dirs"]
+        s.mdns = values["mdns"]
+        if self._service:
+            try:
+                s.save()
+            except OSError as err:
+                report.skipped.append(f"Server settings: could not save {s.path}: {err}")
+                return report
+            self._loading = True
+            try:
+                self.models_edit.setText(str(s.models_dir))  # the unit's, maybe edited by hand
+            finally:
+                self._loading = False
+        else:
+            s.models_dir = values["models_dir"]
+            s.file_logging = values["file_logging"]
+        report.saved.append("Saved server settings")
+        # Linux: only a change made here, since the desktop may have disabled
+        # the entry while the window was open. Windows: on every save of this
+        # tab, as before, so a save from a moved or upgraded copy re-registers
+        # its own path (a disabled Startup entry lives in a separate key the
+        # Run value keeps).
+        wanted = self.autostart_check.isChecked()
+        if autostart.is_supported() and (wanted != self._autostart_loaded or sys.platform == "win32"):
+            try:
+                autostart.set_enabled(wanted)
+                self._autostart_loaded = wanted
+            except OSError as err:
+                log.warning("could not update autostart: %r", err)
+                report.skipped.append(f"{autostart.sign_in_label()}: {err}")
+        self._baseline = self._values()
+        if autostart.is_supported() and wanted != self._autostart_loaded:
+            self._baseline["autostart"] = self._autostart_loaded  # still pending
+        self.changed.emit()
+        return report
 
-    def _show_error(self, message: str | None) -> None:
-        self.error_label.setText(message or "")
-        self.error_label.setVisible(bool(message))
+    # -- the form --------------------------------------------------------------
+
+    def _values(self) -> dict:
+        values = {
+            "ep": self.ep_combo.currentText(),
+            "port": self.port_spin.value(),
+            "library_dirs": [
+                self.library_list.item(index).text().strip()
+                for index in range(self.library_list.count())
+                if self.library_list.item(index).text().strip()
+            ],
+            "mdns": self.mdns_check.isChecked(),
+            "autostart": self.autostart_check.isChecked() if autostart.is_supported() else None,
+        }
+        if not self._service:
+            values["models_dir"] = self.models_edit.text().strip()
+            values["file_logging"] = self.logging_check.isChecked()
+        return values
+
+    def _edited(self, *_args) -> None:
+        if not self._loading:
+            self.changed.emit()
 
     def _add_library_folder(self) -> None:
         selected = self.library_list.currentItem()
@@ -767,48 +825,9 @@ class ConfigDialog(QDialog):
         for item in self.library_list.selectedItems():
             self.library_list.takeItem(self.library_list.row(item))
 
-    def _on_apply(self) -> None:
-        if not self.apply_button.isEnabled():
-            return
-        s = self._settings
-        if self._service:
-            s.load()  # options added by hand while the pane was open survive
-            self._show_error(s.error)
-            if s.error:
-                return
-        s.ep = self.ep_combo.currentText()
-        s.port = self.port_spin.value()
-        s.library_dirs = [
-            self.library_list.item(index).text().strip()
-            for index in range(self.library_list.count())
-            if self.library_list.item(index).text().strip()
-        ]
-        s.mdns = self.mdns_check.isChecked()
-        if self._service:
-            try:
-                s.save()
-            except OSError as err:
-                self._show_error(f"Could not save {s.path}: {err}")
-                return
-        else:
-            s.models_dir = self.models_edit.text().strip()
-            s.file_logging = self.logging_check.isChecked()
-        # Linux: only a change made here, since the desktop may have disabled
-        # the entry while the pane was open. Windows: always, as before, so an
-        # Apply from a moved or upgraded copy re-registers its own path (a
-        # disabled Startup entry lives in a separate key the Run value keeps).
-        changed = self.autostart_check.isChecked() != self._autostart_loaded
-        if autostart.is_supported() and (changed or sys.platform == "win32"):
-            try:
-                autostart.set_enabled(self.autostart_check.isChecked())
-                self._autostart_loaded = self.autostart_check.isChecked()
-            except OSError as err:
-                log.warning("could not update autostart: %r", err)
-        self.applied.emit()
-
 
 class TrayApp:
-    """The tray icon, its menu, and the config pane wired to the controller."""
+    """The tray icon, its menu, and the Configure window wired to the controller."""
 
     def __init__(
         self, settings: ServerSettings | ServiceSettings, service: UserService | None = None,
@@ -824,8 +843,10 @@ class TrayApp:
         self._action_failed = False
         self._failure_notified = False
         self._steady_polls = 0
-        self.dialog: ConfigDialog | None = None
-        self.presets_window: PresetsWindow | None = None
+        self.config_window: ConfigWindow | None = None
+        # As setup_diagnostics() applied it at launch; a save that changes it
+        # reconfigures the log file.
+        self._file_logging = settings.file_logging
         self._busy = False
         self._quitting = False
         self._status = "Stopped"
@@ -838,8 +859,6 @@ class TrayApp:
         theme.style_menu(menu)
         self._configure_action = QAction(theme.icon(Icons.settings), "Configure…", menu)
         self._configure_action.triggered.connect(self.open_config)
-        self._presets_action = QAction(theme.icon(Icons.menu), "Presets & Auto…", menu)
-        self._presets_action.triggered.connect(self.open_presets)
         self._restart_action = QAction(theme.icon(Icons.refresh), "Restart server", menu)
         self._restart_action.triggered.connect(lambda: asyncio.ensure_future(self.restart()))
         self._stop_action = QAction(theme.icon(Icons.stop), "Stop server", menu)
@@ -855,7 +874,6 @@ class TrayApp:
         menu.addAction(self._address_action)
         menu.addSeparator()
         menu.addAction(self._configure_action)
-        menu.addAction(self._presets_action)
         menu.addAction(self._restart_action)
         menu.addAction(self._stop_action)
         menu.addSeparator()
@@ -868,7 +886,7 @@ class TrayApp:
     # -- lifecycle ------------------------------------------------------------
 
     async def start(self) -> None:
-        """Start the server; on failure notify and open the config pane."""
+        """Start the server; on failure notify and open the Configure window."""
         if self.service is not None:
             await self._start_service()
             return
@@ -999,8 +1017,8 @@ class TrayApp:
         self._quitting = True
         log.info("quit requested (status: %s)", self._status)
         _arm_exit_watchdog()
-        if self.presets_window is not None:
-            self.presets_window.release()  # unsaved edits must not veto the quit
+        if self.config_window is not None:
+            self.config_window.release()  # unsaved edits must not veto the quit
         if self.service is not None:
             if self._watch_task is not None:
                 self._watch_task.cancel()
@@ -1033,52 +1051,33 @@ class TrayApp:
             stopped = status == "Stopped"
             self._restart_action.setText("Start server" if stopped else "Restart server")
             self._stop_action.setEnabled(not busy and not stopped)
-        if self.dialog is not None:
-            self.dialog.set_server_status(status, address, busy)
-        if self.presets_window is not None:
-            self.presets_window.set_server_busy(busy)
+        if self.config_window is not None:
+            self.config_window.set_server_status(status, address, busy)
 
     # -- ui slots -------------------------------------------------------------
 
     def open_config(self) -> None:
-        if self.dialog is None:
-            self.dialog = ConfigDialog(self.settings)
-            self.dialog.applied.connect(self._settings_applied)
-        self.dialog.load()
-        self.dialog.set_server_status(self._status, self._connection_address(), self._busy)
-        self.dialog.show()
-        self.dialog.raise_()
-        self.dialog.activateWindow()
+        """Show the one Configure window (Server, Presets, Auto), rereading
+        the settings and models folder unless it is already open (then it is
+        only raised, edits kept)."""
+        if self.config_window is None:
+            self.config_window = ConfigWindow(self.settings, ServerTab(self.settings))
+            self.config_window.saved.connect(self._config_saved)
+        if not self.config_window.isVisible():
+            self.config_window.reload()
+        self.config_window.set_server_status(self._status, self._connection_address(), self._busy)
+        self.config_window.show()
+        self.config_window.raise_()
+        self.config_window.activateWindow()
 
-    def open_presets(self) -> None:
-        """Show the one "Presets & Auto" window, rereading the models folder
-        unless it is already open (then it is only raised, edits kept)."""
-        if self.presets_window is None:
-            self.presets_window = PresetsWindow(self.settings)
-            self.presets_window.add_tab(AutoTab(self.presets_window.presets_tab), "Auto")
-            self.presets_window.saved.connect(self._presets_saved)
-        if not self.presets_window.isVisible():
-            self.presets_window.reload()
-        self.presets_window.set_server_busy(self._busy)
-        self.presets_window.show()
-        self.presets_window.raise_()
-        self.presets_window.activateWindow()
-
-    def _presets_saved(self) -> None:
-        asyncio.ensure_future(self.restart())
-
-    def _settings_applied(self) -> None:
-        path = configure_file_logging(self.settings.file_logging)
-        if self.settings.file_logging and path is None:
-            self._notify("Could not open the selected Documents log file", error=True)
-        elif path is not None:
-            log.info("file logging enabled: %s", path)
-        window = self.presets_window
-        if (
-            window is not None and window.isVisible() and not window.has_changes()
-            and window.models_dir != str(self.settings.models_dir)
-        ):
-            window.reload()  # follow a new models folder; pending edits are never dropped
+    def _config_saved(self) -> None:
+        if self.settings.file_logging != self._file_logging:
+            self._file_logging = self.settings.file_logging
+            path = configure_file_logging(self._file_logging)
+            if self._file_logging and path is None:
+                self._notify("Could not open the selected Documents log file", error=True)
+            elif path is not None:
+                log.info("file logging enabled: %s", path)
         asyncio.ensure_future(self.restart())
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
@@ -1181,11 +1180,9 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName(_APP_NAME)
     app.setWindowIcon(make_icon())
-    # A tray-only app: closing the config pane must not exit the process.
+    # A tray-only app: closing the Configure window must not exit the process.
     app.setQuitOnLastWindowClosed(False)
-    apply_theme(app)
-    if hasattr(app.styleHints(), "colorSchemeChanged"):
-        app.styleHints().colorSchemeChanged.connect(lambda _scheme: apply_theme(app))
+    apply_theme(app)  # fixed OLED palette: no re-theme on a light/dark switch
 
     # Before the runtime check and the tray: a second instance must not run
     # the installer or contend for the GPU. Not in coroutine context yet, so

@@ -80,7 +80,7 @@ models, in `models/.trt_cache`; with a read-only models folder the engine is
 rebuilt at every session start instead. The optional Auto table,
 `models/auto.json` (which model or preset each source-height range uses, for
 clients that pick "Auto"), lives in the same folder and is read at startup.
-Manage it with the tray's "Presets & Auto" window or `upscale-cli auto`, not
+Manage it in the Auto tab of the tray's Configure window or with `upscale-cli auto`, not
 by hand; an invalid file, or one naming a missing model, disables Auto with a
 warning in the journal. `systemctl --user stop` (SIGTERM) shuts
 the server down cleanly: sessions close and the mDNS advertisement is withdrawn. Further options go in
@@ -111,8 +111,14 @@ timings, as on Windows.
 
 `relay-server-gui` is the Windows tray app, which also runs on Linux desktops
 with a StatusNotifierItem tray (KDE, GNOME with the AppIndicator extension,
-waybar's `tray` module on Hyprland and Sway). It borrows the player's theme,
-so it needs `upscale-relay-client` installed too.
+waybar's `tray` module on Hyprland and Sway). It borrows the player's theme
+module (in the OLED black palette, whatever the desktop's light/dark setting),
+so it needs `upscale-relay-client` installed too. **Configure…** in its menu,
+or a click on the icon, opens one window with three tabs: Server (the settings
+below), Presets and Auto. Its one **Save and restart** writes every tab's
+edits and restarts the server once; an edit that cannot be saved stays marked
+in its tab while the rest are written. While a new models folder is typed but
+not saved, the Presets and Auto tabs are disabled.
 
 With the `upscale-relay-server` user unit installed, which the package does,
 the tray controls that service:
@@ -123,7 +129,7 @@ the tray controls that service:
 - The menu restarts and stops the unit. **Quit closes only the tray** and
   leaves the server running. The status follows the unit, including a stop, a
   restart or a crash that happened elsewhere.
-- The configuration pane edits `RELAY_SERVER_ARGS` in
+- The Server tab edits `RELAY_SERVER_ARGS` in
   `~/.config/upscale-relay/server.env` (execution provider, port, library
   folders, mDNS), keeps every other option there, and restarts the unit. The
   models folder is the unit's and is only shown.
