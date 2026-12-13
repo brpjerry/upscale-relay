@@ -18,13 +18,20 @@ from relay_protocol import (
     parse_buffer_target_ms,
 )
 from relay_media import AuxiliaryTrack, VideoTrack
+from upscale_cli.auto_config import AUTO_MODEL_NAME
 from upscale_cli.encode import DEFAULT_LOSSLESS_HEVC_PROFILE
 from upscale_cli.fit import DEFAULT_RESIZE_ALGORITHM, RESIZE_ALGORITHMS
 from relay_media.hdr import DolbyVisionConfig, StaticHdr
 
 from .display_mapping import DisplayMapper, DisplayTarget
 from .library import MediaLibrary
-from .pipeline import HIGH_BIT_DEPTH_MODES, Pipeline, PipelineConstructionError, VideoConfig
+from .pipeline import (
+    HIGH_BIT_DEPTH_MODES,
+    AutoPreset,
+    Pipeline,
+    PipelineConstructionError,
+    VideoConfig,
+)
 from .source_aspect import sample_aspect_ratio_from_parameter_sets
 from .source_color import uplink_color_and_depth
 
@@ -164,7 +171,8 @@ class Session:
                  lossless_hevc_profile: str = DEFAULT_LOSSLESS_HEVC_PROFILE,
                  seek_discard_max_s: float | None = None,
                  display_mapper: DisplayMapper | None = None,
-                 resume_grace_s: float = 0.0):
+                 resume_grace_s: float = 0.0,
+                 auto: AutoPreset | None = None):
         self.id = uuid.uuid4().hex[:12]
         # The control connection; None while the session is held for a resume
         # (PROTOCOL §1.2), when everything it would send is dropped.
@@ -177,6 +185,9 @@ class Session:
         # session_opened has been sent: the client can know the token.
         self.opened = False
         self.models = models  # name -> path
+        # The Auto virtual model when the server advertises it; None: "Auto"
+        # is just a name (a model of that name, or unknown_model).
+        self.auto = auto
         self.ep = ep
         self.library = library
         self.default_resize_algorithm = default_resize_algorithm
@@ -542,7 +553,8 @@ class Session:
                 await self.send("error", code="bad_message", message="missing video", fatal=False)
                 return
         model_name = msg.get("model") or "passthrough"
-        if model_name not in ("passthrough", *self.models):
+        auto = self.auto if model_name == AUTO_MODEL_NAME else None
+        if auto is None and model_name not in ("passthrough", *self.models):
             await self.send("error", code="unknown_model", message=model_name, fatal=False)
             return
         display = msg.get("display") or {"w": video["width"], "h": video["height"]}
@@ -619,6 +631,7 @@ class Session:
                 display_mapper=self.display_mapper,
                 display_target=display_target,
                 buffer_target_ms=buffer_target_ms,
+                auto=auto,
             )
         except Exception as err:
             if isinstance(err, PipelineConstructionError):
@@ -1005,6 +1018,8 @@ class Session:
             "active_stages": list(getattr(p, "active_stage_names", ())),
             "model_skipped_by_bounds": bool(getattr(p, "model_skipped_by_bounds", False)),
             "last_seek": p.stats.last_seek.report() if p.stats.last_seek else None,
+            # Auto sessions only: the range picked (null bound: the last one).
+            **({"auto": dict(p.auto)} if getattr(p, "auto", None) is not None else {}),
         }
 
     def status(self) -> dict:

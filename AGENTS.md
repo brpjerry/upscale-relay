@@ -283,6 +283,10 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   teardown is recorded and pass it to `wait_session_released(resume_token=...)`
   to resume and tear them down first. A WS handler superseded by resume
   (`session.ws is not ws`) must leave the session untouched.
+- **Auto:** a valid `<models-dir>/auto.json` (`upscale_cli/auto_config.py`)
+  adds `Auto` as the first `capabilities.models` entry (no `scale_factor`)
+  and reserves the name; `Pipeline(auto=AutoPreset)` picks and display-trims
+  the chain; `/status` shows `pipeline.auto`. Read once at startup.
 - **Resolution guards:** Single models and `.multi.json` stages enforce
   manifest `max_height` (with 16:9-derived `max_width`; default `2159` for >1x,
   uncapped for 1x). When all stages skip, the server runs passthrough with no

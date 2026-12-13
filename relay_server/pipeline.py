@@ -25,7 +25,7 @@ import time
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Mapping
 
 import av
 import numpy as np
@@ -41,6 +41,7 @@ from relay_protocol import (
     MediaPacket,
     MIN_BUFFER_TARGET_MS,
 )
+from upscale_cli.auto_config import AutoConfig, select_auto_chain
 from upscale_cli.color import VideoColor, color_tags_of, fill_unspecified
 from upscale_cli.encode import (
     DEFAULT_LOSSLESS_HEVC_PROFILE,
@@ -361,6 +362,18 @@ class VideoConfig:
     hdr10plus: bool = False
 
 
+@dataclass(frozen=True)
+class AutoPreset:
+    """The server's Auto table and the models its ranges may name (name -> path).
+
+    A session given one picks its chain from its source and display at
+    construction (``upscale_cli.auto_config.select_auto_chain``).
+    """
+
+    config: AutoConfig
+    model_paths: Mapping[str, str]
+
+
 @dataclass
 class PipelineStats:
     frames_in: int = 0
@@ -416,6 +429,7 @@ class Pipeline:
         display_mapper: DisplayMapper | None = None,
         display_target: DisplayTarget | None = None,
         buffer_target_ms: int = HIGH_WATERMARK_MS,
+        auto: AutoPreset | None = None,
     ):
         # close() is a native-resource barrier. Install its coordination before
         # constructing any native state so every fully published Pipeline has
@@ -511,23 +525,49 @@ class Pipeline:
             self.active_stages: tuple = ()
             self.active_stage_names: list[str] = []
             self.model_skipped_by_bounds = False
+            # /status pipeline.auto for an Auto session: the range it picked.
+            self.auto: dict | None = None
             scale = 1
-            if model_path:
+            active_stages = None  # None: passthrough was asked for
+            if auto is not None:
+                # Auto (model_path is unused): the range for this source names
+                # the model, whose chain is trimmed to what the display needs.
+                selection = select_auto_chain(
+                    auto.config, auto.model_paths, video.width, video.height,
+                    display, fit_mode, video.sample_aspect_ratio,
+                )
+                self.auto = {
+                    "range_max_height": selection.range.max_height,
+                    "model": selection.range.model,
+                }
+                model_path = auto.model_paths.get(selection.range.model)
+                active_stages = selection.stages
+                self.model_skipped_by_bounds = selection.skipped_by_bounds
+                bound = selection.range.max_height
+                log.info(
+                    "Auto: %dx%d on a %dx%d display (%s) uses %s (range %s); running %s",
+                    video.width, video.height, display[0], display[1], fit_mode,
+                    selection.range.model,
+                    f"up to {bound} lines" if bound is not None else "above the last bound",
+                    ", ".join(s.model_path.name for s in active_stages) or "passthrough",
+                )
+            elif model_path:
                 from upscale_cli.manifest import resolve_stages
 
                 active_stages = resolve_stages(model_path, video.width, video.height)
-                self.active_stages = tuple(active_stages)
-                self.active_stage_names = [
-                    f"{s.model_path.stem} ({s.channels})" if s.channels != "rgb" else s.model_path.stem
-                    for s in active_stages
-                ]
                 if not active_stages:
                     self.model_skipped_by_bounds = True
                     log.info(
                         "model %s skipped for %dx%d (exceeds max_height/max_width bounds); running passthrough",
                         Path(model_path).name, video.width, video.height,
                     )
-                else:
+            if active_stages is not None:
+                self.active_stages = tuple(active_stages)
+                self.active_stage_names = [
+                    f"{s.model_path.stem} ({s.channels})" if s.channels != "rgb" else s.model_path.stem
+                    for s in active_stages
+                ]
+                if active_stages:
                     # Fixed tiling decision from known input dims: no "auto" probing
                     # (which shells out to nvidia-smi) in the streaming hot path.
                     tile = None if (video.height <= 1440 and video.width <= 2560) else 1024
