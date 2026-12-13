@@ -493,3 +493,6 @@ def test_auto_set_matches_file_suffixes_to_their_kind(capsys, models):
 
     _write(models / "4x_Big.json", "{broken")
     assert "sidecar manifest cannot be read" in _refused(capsys, models, "auto", "set", "479", "4x_Big")
+    # A path is not a model name; it must not be blamed on the sidecar.
+    reason = _refused(capsys, models, "auto", "set", "479", str(models / "2x_Up.onnx"))
+    assert "was not found" in reason and "sidecar" not in reason

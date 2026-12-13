@@ -499,7 +499,7 @@ def _auto_model(name: str, models: set[str], presets: set[str], store: PresetSto
         return stem
     reason = f"{name!r} was not found in {store.models_dir}"
     entry = next((e for e in store.list_presets() if e.name == stem), None)
-    if "model" in kinds and (store.models_dir / f"{stem}.onnx").is_file():
+    if "model" in kinds and stem in {path.stem for path in store.models_dir.glob("*.onnx")}:
         reason += f" ({stem}.onnx is there but its sidecar manifest cannot be read)"
     elif "preset" in kinds and entry is not None:
         why = entry.message
