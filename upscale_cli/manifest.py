@@ -6,7 +6,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Sequence
+from typing import Callable, Sequence
 
 DEFAULT_MAX_HEIGHT = 2159  # inclusive ceiling: skip 4K (>= 2160) and UHD scope (>= 3840w)
 MULTI_MANIFEST_SUFFIX = ".multi.json"
@@ -376,6 +376,7 @@ def resolve_stages(
     spec_or_path: ModelSpec | str | Path,
     width: int,
     height: int,
+    stage_filter: Callable[[ResolvedStage, int, int], bool] | None = None,
 ) -> list[ResolvedStage]:
     """Filter stages against ``(width, height)`` using unified ``max_height`` bounds.
 
@@ -383,6 +384,10 @@ def resolve_stages(
     checks the top-level ceiling against ``(width, height)``, then walks each
     stage tracking the intermediate frame size as active stages scale it.
     Returns ``[]`` when no stages apply (caller should run passthrough).
+
+    ``stage_filter(stage, cur_w, cur_h)``, when given, is asked about each
+    stage that passed its bounds, with the frame size that stage would see;
+    returning False skips the stage (the frame size is left unchanged).
     """
     spec = spec_or_path if isinstance(spec_or_path, ModelSpec) else load_model_spec(spec_or_path)
     if exceeds_bounds(width, height, spec.max_height, spec.max_width):
@@ -391,6 +396,8 @@ def resolve_stages(
     cur_w, cur_h = width, height
     for stage in spec.stages:
         if exceeds_bounds(cur_w, cur_h, stage.max_height, stage.max_width):
+            continue
+        if stage_filter is not None and not stage_filter(stage, cur_w, cur_h):
             continue
         active.append(stage)
         scale = stage.manifest.scale_factor or 1
