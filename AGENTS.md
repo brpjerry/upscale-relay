@@ -181,6 +181,9 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
 - A Python exception escaping a Qt virtual (`eventFilter`, `sizeHint`,
   `paintEvent`, `paintGL`) segfaults with `<invalid frame>`. Install event
   filters only after every widget they reference exists, and guard `paintGL`.
+- Never await an `asyncSlot`: calling one returns its task only up to qasync
+  0.28, and `None` from 0.29 on (Arch ships 0.29). Await a plain coroutine method
+  that the slot calls; tests use `tests/qt_helpers.py::run_slot`.
 - Keep references to `asyncio.StreamWriter` (GC closes its socket).
 - Send `buffer_report` on a timer with *live* cached values; reporting only on
   packet arrival deadlocks server watermark pause/resume.

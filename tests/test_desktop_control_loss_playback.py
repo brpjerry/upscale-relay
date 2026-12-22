@@ -25,7 +25,7 @@ from desktop_client.options import DesktopOptions
 from relay_server.server import RelayServer
 from upscale_cli.sample import make_sample
 from ports import free_port_pair
-from qt_helpers import playback_loop
+from qt_helpers import playback_loop, run_slot
 
 
 # Bugs caught: 0, False positives: 1
@@ -61,7 +61,7 @@ def test_control_loss_mid_playback_ends_connected_and_usable(tmp_path, monkeypat
         await server.start()
         try:
             window.host_edit.setText(f"127.0.0.1:{server.port}")
-            await window.on_connect()
+            await run_slot(window.on_connect)
             await window._start_session(str(source_path), "uplink")
             await wait_for(lambda: window._position_s > 0.5)
             lost = window.client
@@ -79,7 +79,7 @@ def test_control_loss_mid_playback_ends_connected_and_usable(tmp_path, monkeypat
                 assert lost.session.session_id == session_id
                 assert server.sessions[session_id].ws is not None
                 assert errors == []
-                await window.on_stop()  # acknowledged
+                await run_slot(window.on_stop)  # acknowledged
                 assert session_id not in server.sessions
                 assert window._unreleased_session is None
                 assert [entry for entry in logged
@@ -108,7 +108,7 @@ def test_control_loss_mid_playback_ends_connected_and_usable(tmp_path, monkeypat
             await wait_for(lambda: window._position_s > 0.5)
             assert window.client.session is not None
             assert [title for title, _message in errors if title != "Playback failed"] == []
-            await window.on_stop()
+            await run_slot(window.on_stop)
         finally:
             window._closing = True
             await window._run_transition(window._teardown_session)

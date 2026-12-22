@@ -48,7 +48,7 @@ async def exercise(window, args):
     completed = []
     try:
         window.host_edit.setText(args.server)
-        await window.on_connect()
+        await window._run_transition(window._connect)
         assert window.client is not None, errors
         if args.external_aux:
             # Exercise the supported fallback path even when this server can
@@ -78,7 +78,7 @@ async def exercise(window, args):
         completed.append("keyboard pause")
 
         if args.resume_seconds:
-            await window.on_play_pause()
+            await window._apply_pause(not window._paused)
             await wait_until(lambda: window._position_s > position + 0.5, "resume after pause")
             resumed_at = window._position_s
             # Outlast the pre-pause cache: a timed-out TCP reader can otherwise
@@ -91,7 +91,7 @@ async def exercise(window, args):
                 lambda: window._position_s >= resumed_at + args.resume_seconds * 0.8,
                 "sustained resume after pause", timeout=5,
             )
-            await window.on_play_pause()
+            await window._apply_pause(not window._paused)
             completed.append("sustained resume after pause")
 
         await window._seek_to_seconds(12.0)
@@ -113,23 +113,23 @@ async def exercise(window, args):
         await wait_until(lambda: abs((window.player.mpv.time_pos or 0) - 8.0) < 0.5,
                          "native overlapping seek position")
         completed.append("overlapping seeks")
-        await window.on_play_pause()
+        await window._apply_pause(not window._paused)
         await wait_until(lambda: window._position_s > 8.5, "resume after seeking")
         completed.append("resume")
 
         tracks = window.player.mpv.track_list or []
         if args.source == "uplink":
-            await window.on_fallback()
+            await window._run_transition(window._fallback)
             assert window._session_source == "local", errors
-            await window.on_play_pause()
+            await window._apply_pause(not window._paused)
             await wait_until(lambda: window.player.mpv.pause, "local pause")
             await window._seek_to_seconds(5.0)
             await wait_until(lambda: abs(window._position_s - 5.0) < 0.5, "local seek")
             assert window.player.mpv.pause
-            await window.on_play_pause()
+            await window._apply_pause(not window._paused)
             await wait_until(lambda: window._position_s > 5.5, "local resume")
             completed.append("local fallback transport")
-        await window.on_stop()
+        await window._run_transition(window._stop_session)
         assert window._session_source is None
         assert not window.stop_btn.isEnabled()
         completed.append("stop")

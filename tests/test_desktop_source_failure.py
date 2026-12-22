@@ -18,7 +18,7 @@ from relay_client_core import client as client_module
 from relay_server.server import RelayServer
 from upscale_cli.sample import make_sample
 from ports import free_port_pair
-from qt_helpers import playback_loop
+from qt_helpers import playback_loop, run_slot
 from test_client_source_failure import FailingTrack
 
 
@@ -50,7 +50,7 @@ def test_source_read_failure_stops_playback_with_the_error(tmp_path, monkeypatch
         await server.start()
         try:
             window.host_edit.setText(f"127.0.0.1:{server.port}")
-            await window.on_connect()
+            await run_slot(window.on_connect)
             await window._start_session(str(source_path), "uplink")
             failed_client = window.client
             assert window._session_source == "uplink"

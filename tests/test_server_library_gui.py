@@ -22,6 +22,7 @@ from PySide6.QtGui import QColor, QPalette
 import desktop_client.main_window as main_window
 from desktop_client.options import DesktopOptions
 from desktop_client.mpv_view import _LoopbackStream
+from qt_helpers import run_slot
 
 
 class FakePlayer(QWidget):
@@ -192,7 +193,7 @@ def test_server_tab_appears_populates_and_disappears(window):
         assert window.server_model.rowCount() == 1
         folder = window.server_model.item(0)
         assert folder.child(0).data(Qt.UserRole + 1) == "placeholder"
-        await window.on_server_directory_expanded(folder.index())
+        await run_slot(window.on_server_directory_expanded, folder.index())
         episode = folder.child(0)
         assert episode.text() == "Episode.mkv"
         assert episode.data(Qt.UserRole) == "Shows/Episode.mkv"
@@ -232,7 +233,7 @@ def test_playback_started_during_initial_listing_keeps_the_server_browser(window
         monkeypatch.setattr(main_window, "RelayClient", SlowLibraryClient)
         monkeypatch.setattr(window, "_open_session", open_local)
         window.host_edit.setText("media-server:8590")
-        connecting = window.on_connect()
+        connecting = run_slot(window.on_connect)
         await listing.wait()
         # A local video started now supersedes the connection's transition.
         await window._start_session("/videos/local.mkv", source="uplink")
@@ -261,14 +262,14 @@ def test_cancelled_library_listing_leaves_a_refreshable_browser(window):
 
         window.client = StalledLibraryClient()
         window._ensure_server_tab()
-        refresh = window.on_refresh_server_library()
+        refresh = run_slot(window.on_refresh_server_library)
         await listing.wait()
         refresh.cancel()
         await asyncio.gather(refresh, return_exceptions=True)
         assert not window._restoring_browser
         assert window.server_placeholder.text() != "Loading server library…"
         window.client = FakeLibraryClient()
-        await window.on_refresh_server_library()
+        await run_slot(window.on_refresh_server_library)
         assert window.server_model.rowCount() == 1
         assert window.server_placeholder.isHidden()
 
@@ -284,7 +285,7 @@ def test_server_load_more_appends_without_reloading(window):
         assert [window.server_model.item(row).text() for row in range(2)] == [
             "Episode 1.mkv", "Load more…",
         ]
-        await window.on_server_file_activated(window.server_model.item(1).index())
+        await run_slot(window.on_server_file_activated, window.server_model.item(1).index())
         assert [window.server_model.item(row).text() for row in range(2)] == [
             "Episode 1.mkv", "Episode 2.mkv",
         ]
@@ -428,7 +429,7 @@ def test_keyboard_pause_uses_the_toolbar_and_server_state(window):
         assert window._paused and window.player.paused
         assert client.pauses == 1
         assert window.play_btn.toolTip() == "Play (Space)"
-        await window.on_play_pause()
+        await run_slot(window.on_play_pause)
         assert not window._paused and not window.player.paused
         assert client.plays == 1
 
@@ -463,7 +464,7 @@ def test_native_pause_updates_toolbar_and_server_without_writing_back(window):
         await asyncio.sleep(0)
         assert not window._paused and client.plays == 1
         assert window.play_btn.toolTip() == "Pause (Space)"
-        await window.on_play_pause()  # Space toggles from the adopted state
+        await run_slot(window.on_play_pause)  # Space toggles from the adopted state
         assert window._paused and window.player.paused and client.pauses == 2
 
     asyncio.run(scenario())
@@ -628,23 +629,23 @@ def test_local_fallback_keeps_transport_timeline_and_chapters(window):
         ])
         window.play_btn.setEnabled(True)
         window.seek_slider.setEnabled(True)
-        await window.on_fallback()
+        await run_slot(window.on_fallback)
         assert client.released
         assert window.client is None
         assert window._session_source == "local"
         assert window.player.local_playback == ("/tmp/original.mkv", 20.0, True)
 
-        await window.on_play_pause()
+        await run_slot(window.on_play_pause)
         assert not window.player.paused
-        await window.on_seek_relative(5.0)
+        await run_slot(window.on_seek_relative, 5.0)
         assert window.player.local_seek == 25.0
-        await window.on_chapter_step(1)
+        await run_slot(window.on_chapter_step, 1)
         assert window.player.local_seek == 60.0
         window.player.position_changed.emit(60.5)
         assert window._position_s == 60.5
         assert window.pos_label.text() == "01:00 / 02:00"
 
-        await window.on_stop()
+        await run_slot(window.on_stop)
         assert window._session_source is None
         assert not window.play_btn.isEnabled()
 
@@ -719,7 +720,7 @@ def test_invalid_server_address_is_handled_before_connection(window, monkeypatch
     window.host_edit.setText(address)
 
     async def scenario():
-        await window.on_connect()
+        await run_slot(window.on_connect)
         assert window.client is None
         assert errors and errors[0][0] == "Invalid server address"
 

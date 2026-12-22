@@ -1,6 +1,17 @@
 """Deterministic cleanup for tests that enter Qt's native event loop."""
 
+import asyncio
 from contextlib import contextmanager
+
+
+def run_slot(slot, *args) -> asyncio.Task:
+    """Start a window's ``asyncSlot`` method as its signal would; its task.
+
+    Calling the slot itself returns that task only up to qasync 0.28, and None
+    from 0.29 on. This runs the coroutine under the decorator, the same with
+    both, and an exception in it reaches the test.
+    """
+    return asyncio.create_task(slot.__wrapped__(slot.__self__, *args))
 
 
 @contextmanager
