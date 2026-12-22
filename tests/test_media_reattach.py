@@ -496,3 +496,87 @@ def test_a_session_can_be_torn_down_while_its_media_is_away(source, quick_retrie
             assert not playing.server.sessions and playing.events == ["lost"]
 
     _run(scenario)
+
+
+# -- a connection that stays open and brings nothing ----------------------------
+
+@pytest.fixture
+def short_silence(monkeypatch):
+    monkeypatch.setattr(client_module, "MEDIA_SILENCE_S", 1.5)
+
+
+async def _drain(queue, played: list):
+    """Play what was received, and wait for more."""
+    while (packet := await queue.get()) is not None:
+        played.append(packet)
+
+
+# Bugs caught: 0, False positives: 1
+@pytest.mark.parametrize("kind", ["uplink", "server_file"])
+def test_a_silent_connection_is_replaced_once_the_player_runs_dry(source, short_silence, kind):
+    async def scenario():
+        async with Playing(source, kind) as playing:
+            client = playing.client
+            playing.recover_at(70_000)
+            playing.proxy.freeze()
+            played = []
+            drain = asyncio.create_task(_drain(client.downlink_queue(), played))
+            # Still playing from the buffer, or paused by the viewer.
+            await asyncio.sleep(3)
+            assert playing.events == []
+            client.starved = True
+            # The server says that it is working on it.
+            for _ in range(10):
+                await playing.session.send("seek_progress", epoch=0, elapsed_s=1.0)
+                await asyncio.sleep(0.3)
+            assert playing.events == []
+            await _until(lambda: played and played[-1].epoch == 1)
+            drain.cancel()
+            assert playing.events == ["lost", "reattached"]
+            first = next(packet for packet in played if packet.epoch == 1)
+            assert first.discontinuity and first.pts == 70_000
+
+    _run(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_silence_on_new_connections_too_ends_playback(source, short_silence):
+    async def scenario():
+        async with Playing(source, "server_file") as playing:
+            client = playing.client
+            playing.recover_at(70_000)
+            playing.proxy.freeze(later=True)
+            client.starved = True
+            await _drain(client.downlink_queue(), [])  # returns: the stream was ended
+            assert client.source_error == "The server stopped sending video"
+            assert playing.events == ["lost", "reattached"]
+            await client.teardown()
+
+    _run(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_slow_local_file_is_not_taken_for_a_silent_server(source, short_silence, monkeypatch):
+    # Without the server's own word that it is waiting for the seek's packets.
+    monkeypatch.setattr(session_module, "SEEK_PROGRESS_INITIAL_DELAY_S", 60.0)
+
+    async def scenario():
+        async with Playing(source, "uplink") as playing:
+            client = playing.client
+            playing.recover_at(0)
+            packets = client.track.packets
+
+            def slow(from_pts):
+                iterator = packets(from_pts)
+
+                def read():
+                    time.sleep(3.5)  # a sleeping disk, a share that hangs
+                    yield from iterator
+                return read()
+            monkeypatch.setattr(client.track, "packets", slow)
+            client.starved = True
+            await client.seek(target_pts=30_000)
+            assert (await playing.received_epoch(1, 1))[0] == 30_000
+            assert playing.events == []
+
+    _run(scenario)

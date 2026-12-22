@@ -131,6 +131,29 @@ def test_playback_goes_on_near_the_same_position(play, kind, lost):
 
 
 # Bugs caught: 0, False positives: 0
+def test_playback_goes_on_after_the_connection_went_silent(play, monkeypatch):
+    monkeypatch.setattr(client_module, "MEDIA_SILENCE_S", 2.0)
+
+    async def scenario(window, proxy, errors):
+        client = window.client
+        await window._seek_to_seconds(60)
+        await _until(lambda: window._pending_seek_s is None and window._position_s > 60.5)
+        await run_slot(window.on_play_pause)
+        await _until(lambda: client.state == "paused")
+        proxy.freeze()
+        await asyncio.sleep(4)  # paused: nothing is missing
+        assert not client.reattaching and client.epoch == 1 and not client.starved
+        await run_slot(window.on_play_pause)
+        await _until(lambda: client.epoch == 2 and window._pending_seek_s is None)
+        went_on = window._position_s
+        assert went_on > 60  # after what was buffered had played
+        await _until(lambda: window._position_s > went_on + 1)
+        assert errors == []
+
+    play("server_file", scenario)
+
+
+# Bugs caught: 0, False positives: 0
 def test_playback_ends_with_the_reason_and_keeps_the_position(play, monkeypatch):
     monkeypatch.setattr(client_module, "MEDIA_REATTACH_S", 1.0)
 

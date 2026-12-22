@@ -176,11 +176,16 @@ Additive: no protocol version change.
 4. With the control connection lost as well, the client resumes the session
    first: the `seek` needs a control connection. The order in which the
    connections were lost does not matter.
-5. A session with video that it cannot deliver waits for its replacement as
+5. A connection can also be lost without either end being told: it stays open
+   and brings nothing. A client whose player has run dry, and is not paused,
+   treats it as lost after 15 s in which neither media nor `seek_progress` (§2)
+   arrived. A session's first media may take longer, and is not announced by
+   `seek_progress`: allow 60 s for it.
+6. A session with video that it cannot deliver waits for its replacement as
    long as the client reports buffered video, and 90 s from then on. Then it is
    closed as a stalled downlink; every other session is after 30 s. A resumed
    control connection starts the 90 s again, and reports that stop can add up
-   to 45 s, in which the server notices that the control connection is dead. A
+   to 90 s, in which the server notices that the control connection is dead. A
    session with nothing left to deliver has no such limit and lives as long as
    its control connection. A client that cannot get a connection accepted should
    give up within 60 s of having a control connection, end the playback with an

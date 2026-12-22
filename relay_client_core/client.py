@@ -152,6 +152,12 @@ RESUME_RETRY_MAX_S = 5.0
 # and delays above: how long to try once the control connection is there. The
 # server keeps the session for longer.
 MEDIA_REATTACH_S = 60.0
+# A connection that stays open and brings nothing, while the consumer waits for
+# video, is lost as well: the peer vanished, or something between forgot it.
+# While the server prepares a seek it says so (seek_progress); it says nothing
+# before an opened session's first video, which can take longer.
+MEDIA_SILENCE_S = 15.0
+MEDIA_FIRST_SILENCE_S = 60.0
 _MEDIA_LOST = "The connection that carries the video was lost and could not be restored"
 
 # After an uplink write fails, how long the session may go on without one
@@ -521,6 +527,8 @@ class RelayClient:
     _uplink_lost = False
     _reattach_task: asyncio.Task | None = None
     _uplink_watch: asyncio.Task | None = None
+    # The uplink pump waits for the local file: silence is not the server's.
+    _source_reading = False
     # The newest epoch whose end of stream has been received.
     _downlink_eos_epoch = -1
     # The current downlink connection has ended.
@@ -576,6 +584,15 @@ class RelayClient:
         # resumed, or the server gave up on the session.
         self.source_error: str | None = None
         self.buffered_ms = 0  # consumer updates; buffer_report loop sends it
+        # The consumer has nothing left to play and wants to go on: not while
+        # it is paused, nor once it has the end of the stream. Then a silent
+        # connection counts as a lost one (_check_silence).
+        self.starved = False
+        self._seek_progress_seen = 0
+        self._silence_mark: tuple | None = None
+        self._silence_since = self._silence_checked = time.monotonic()
+        # Bytes received when a silent connection was last replaced.
+        self._silence_replaced_at = -1
         # The buffer the server should keep topped off, when the consumer
         # resizes it as it plays (PROTOCOL §5); None leaves the session's.
         self.buffer_target_ms: int | None = None
@@ -770,6 +787,7 @@ class RelayClient:
                 if mtype == "seek_progress":
                     # Purely informational: seek_ready already acked the epoch, so
                     # this never resolves a pending request.
+                    self._seek_progress_seen += 1
                     if self.on_seek_progress is not None:
                         try:
                             self.on_seek_progress(msg)
@@ -1070,6 +1088,30 @@ class RelayClient:
                     self._end_media(_MEDIA_LOST)
                 return
             await asyncio.sleep(min(next(delays, RESUME_RETRY_MAX_S), remaining))
+
+    def _check_silence(self) -> None:
+        """Every half second: replace a connection that has stopped bringing
+        the video the consumer waits for."""
+        now = time.monotonic()
+        received = self._downlink_bytes_total
+        mark = (received, self.epoch, self._seek_progress_seen)
+        # A gap between checks was a resume of the control connection, or this
+        # computer asleep: the server gets its time after it.
+        watched = now - self._silence_checked < 5.0
+        self._silence_checked = now
+        if (mark != self._silence_mark or not watched or not self.starved
+                or self._source_reading or self.reattaching or not self._can_reattach()):
+            self._silence_mark, self._silence_since = mark, now
+            return
+        opening = self.epoch == 0 and received == 0
+        if now - self._silence_since < (MEDIA_FIRST_SILENCE_S if opening else MEDIA_SILENCE_S):
+            return
+        if received == self._silence_replaced_at:
+            self._end_media("The server stopped sending video")  # over new connections too
+            return
+        log.warning("no video for %.0f s", now - self._silence_since)
+        self._silence_replaced_at = received
+        self._start_reattach()
 
     def _reattached(self) -> None:
         if not (self._epoch_complete or self.reattaching
@@ -1465,9 +1507,11 @@ class RelayClient:
                 # One thread hop + one drain per batch: per-packet round-trips
                 # need ~2 loop turns each and starve the server when the GUI
                 # loop is slow (see _UPLINK_BATCH above).
+                self._source_reading = True
                 batch = await asyncio.to_thread(next_batch)
                 if not current():
                     return
+                self._source_reading = False
                 buf = bytearray()
                 for info in batch:
                     pkt = self.track.media_packet(info, epoch,
@@ -1633,6 +1677,7 @@ class RelayClient:
             try:
                 # Sampled after any resume in progress, not before it.
                 await self._await_resume()
+                self._check_silence()
                 fields = {"buffered_ms": int(self.buffered_ms)}
                 # Normalised like the server reads it; an unusable value is
                 # left out rather than ending the reports.
