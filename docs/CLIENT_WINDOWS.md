@@ -104,7 +104,8 @@ under `%LOCALAPPDATA%\upscale-relay\runtimes`; the GUI shows a progress window
 and the console build prints progress. Setup verifies TensorRT, CUDA, and CPU
 providers before publishing the versioned runtime, so a partial download is
 never used and is retried on the next launch. Once a new version is verified,
-the runtimes it replaces are deleted. An NVIDIA driver, network access,
+the runtimes it replaces are deleted; one that is still in use is deleted at a
+later start of the server. An NVIDIA driver, network access,
 and several gigabytes of download and temporary disk space are required, but no
 separate CUDA Toolkit or TensorRT installation is needed. CI does not download
 or package the NVIDIA stack. The server packages do not load

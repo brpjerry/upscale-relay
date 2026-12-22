@@ -280,8 +280,8 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   `onnxruntime-gpu` and `tensorrt-cu13-libs` live in the managed runtime.
   Because ORT's TensorRT provider `.so` lacks RUNPATH, `libnvinfer.so.10` must
   be on `LD_LIBRARY_PATH` (set by `activate_runtime`) or preloaded (`infer.py`)
-  or TRT silently falls back to CPU. Installing a runtime, and starting a Linux
-  server, deletes the other finished runtimes nobody uses
+  or TRT silently falls back to CPU. Installing a runtime, and starting a server on
+  it, deletes the other finished runtimes nobody uses
   (`remove_old_runtimes`): never run that against a real runtime folder in tests
   (`UPSCALE_RELAY_RUNTIME_DIR`).
 - **NVDEC + NVENC in one server process crashes natively** (`RELAY_NVDEC` stays

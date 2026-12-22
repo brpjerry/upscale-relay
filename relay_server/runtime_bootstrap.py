@@ -27,6 +27,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
@@ -262,7 +263,7 @@ def _old_runtimes(base: Path) -> list[Path]:
         if path.is_symlink() or path.is_junction():
             continue
         stack_id = _marker_stack_id(path)
-        if stack_id is not None and (
+        if stack_id and (
             (path.name == stack_id and stack_id != RUNTIME_STACK_ID)
             or path.name == f".{stack_id}.removing"
         ):
@@ -284,7 +285,6 @@ def _remove_runtime(path: Path) -> int | None:
                 return None
             if _mapped_by_a_process(path):
                 return None
-        size = sum(entry.lstat().st_size for entry in path.rglob("*") if not entry.is_dir())
         if not path.name.startswith("."):
             # Renamed first: a removal cut short never leaves half a runtime
             # that still looks ready.
@@ -296,6 +296,7 @@ def _remove_runtime(path: Path) -> int | None:
                     return None  # a file in it is open
                 raise
             path = trash
+        size = sum(entry.lstat().st_size for entry in path.rglob("*") if not entry.is_dir())
         # The marker goes last: it is what identifies the rest.
         for entry in path.iterdir():
             if entry == _marker(path):
@@ -334,6 +335,23 @@ def remove_old_runtimes(report: Callable[[str], None]) -> None:
             report(f"Kept the old NVIDIA runtime {path}: a running program uses it")
         else:
             report(f"Removed the old NVIDIA runtime {path} ({freed / 1e9:.1f} GB freed)")
+
+
+def remove_old_runtimes_at_start(report: Callable[[str], None]) -> threading.Thread | None:
+    """At a server start: remove what the install had to keep, usually because
+    the server that this one replaces was still using it.
+
+    Does nothing unless this process runs on the current managed runtime. In a
+    thread, because deleting gigabytes must not hold up the listeners; an exit
+    cuts it short and the next start finishes it.
+    """
+    if runtime_dir() not in _held_markers:
+        return None
+    thread = threading.Thread(
+        target=remove_old_runtimes, args=(report,), daemon=True, name="old-runtimes",
+    )
+    thread.start()
+    return thread
 
 
 def _prepare_pip_resources() -> None:

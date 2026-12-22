@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import sys
+import threading
 
 import pytest
 
@@ -500,6 +502,39 @@ def test_frozen_gui_always_uses_managed_runtime(app, monkeypatch):
     monkeypatch.setattr(runtime_bootstrap, "source_runtime_ready", lambda ep: pytest.fail("source check in frozen app"))
     monkeypatch.setattr(runtime_bootstrap, "activate_runtime", lambda: True)
     assert asyncio.run(ensure_runtime_gui("auto")) == (True, None)
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("managed", [True, False], ids=["managed", "source"])
+def test_a_tray_running_the_server_removes_old_runtimes_if_it_uses_the_new_one(
+    app, monkeypatch, tmp_path, managed,
+):
+    # The runtime this tray's predecessor was using when the new one was
+    # installed. An environment with its own CUDA stack leaves both alone.
+    from relay_server import runtime_bootstrap, tray
+
+    monkeypatch.setattr(tray, "_setup_is_explicit", lambda: managed)
+    monkeypatch.setenv("UPSCALE_RELAY_RUNTIME_DIR", str(tmp_path / "runtimes"))
+    monkeypatch.setattr(runtime_bootstrap, "_held_markers", {})
+    current, old = runtime_bootstrap.runtime_dir(), tmp_path / "runtimes" / "ort1.28.0-old"
+    for folder in (current, old):
+        folder.mkdir(parents=True)
+        (folder / ".runtime-ready.json").write_text(
+            json.dumps({"stack_id": folder.name}), encoding="utf-8",
+        )
+
+    def activate():  # without changing this process's import path
+        runtime_bootstrap._hold_runtime(current)
+        return True
+
+    monkeypatch.setattr(runtime_bootstrap, "activate_runtime", activate)
+    monkeypatch.setattr(runtime_bootstrap, "source_runtime_ready", lambda ep: True)
+    assert asyncio.run(tray._prepare_own_server("auto"))
+    for thread in threading.enumerate():
+        if thread.name == "old-runtimes":
+            thread.join(timeout=30)
+    assert current.is_dir()
+    assert old.exists() is not managed
 
 
 def _record_setup_dialogs(monkeypatch) -> list:

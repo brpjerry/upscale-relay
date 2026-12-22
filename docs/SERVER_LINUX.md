@@ -68,8 +68,8 @@ cannot load) until a release pins a new runtime stack.
 
 Once a new runtime is installed and verified, the runtimes it replaces are
 deleted from the same folder, and the output says how much space that freed. A
-runtime that a running program still uses is kept until `relay-server` starts
-again (or the next run of the command). Only folders carrying this program's
+runtime that a running program still uses is kept until `relay-server` or
+`relay-server-gui` starts again (or the next run of the command). Only folders carrying this program's
 ready marker under their own name are deleted; anything else in there stays.
 Going back to an older release that needs another runtime downloads it again.
 Two installations that need different runtimes, such as a package and a checkout

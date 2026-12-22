@@ -19,7 +19,6 @@ import math
 import re
 import signal
 import sys
-import threading
 import weakref
 from collections.abc import Callable
 from pathlib import Path
@@ -930,7 +929,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _activate_linux_runtime() -> bool:
+def _activate_linux_runtime() -> None:
     """Linux: put the managed NVIDIA runtime in place before anything imports
     onnxruntime, or say how to get one.  Passthrough sessions never need it."""
     import importlib.util
@@ -939,25 +938,12 @@ def _activate_linux_runtime() -> bool:
 
     if activate_runtime():
         log.info("NVIDIA runtime: %s", runtime_dir())
-        return True
-    if importlib.util.find_spec("onnxruntime") is None:
+    elif importlib.util.find_spec("onnxruntime") is None:
         log.warning(
             "ONNX Runtime is not installed, so only passthrough sessions can run. "
             "Install the TensorRT runtime with: relay-server --install-nvidia-runtime, "
             "then restart the server"
         )
-    return False
-
-
-def _remove_old_runtimes() -> None:
-    """Remove runtimes that were still in use when their replacement was
-    installed, usually by the server this one replaces."""
-    from .runtime_bootstrap import remove_old_runtimes
-
-    # Off the main thread: deleting gigabytes must not hold up the listeners.
-    threading.Thread(
-        target=remove_old_runtimes, args=(log.info,), daemon=True, name="old-runtimes",
-    ).start()
 
 
 def main() -> None:
@@ -980,16 +966,17 @@ def main() -> None:
         sys.exit(install_runtime())
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    managed_runtime = sys.platform.startswith("linux") and _activate_linux_runtime()
+    if sys.platform.startswith("linux"):
+        _activate_linux_runtime()
     from .instance_lock import AlreadyRunningError, acquire_instance_lock
+    from .runtime_bootstrap import remove_old_runtimes_at_start
 
     try:
         instance_lock = acquire_instance_lock()
     except AlreadyRunningError as error:
         print(f"relay-server: {error}", file=sys.stderr)
         sys.exit(1)
-    if managed_runtime:
-        _remove_old_runtimes()
+    remove_old_runtimes_at_start(log.info)
     try:
         asyncio.run(main_async(args))
     except KeyboardInterrupt:

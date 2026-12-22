@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -149,16 +150,21 @@ def test_server_start_removes_the_runtime_its_predecessor_was_using(tmp_path):
         env=dict(os.environ, UPSCALE_RELAY_LOCK_DIR=str(tmp_path / "state"),
                  UPSCALE_RELAY_RUNTIME_DIR=str(tmp_path / "runtimes")),
     )
+    watchdog = threading.Timer(30, server.kill)
+    watchdog.start()
+    output = ""
     try:
-        deadline = time.monotonic() + 30
-        while (tmp_path / "runtimes" / "ort1.28.0-old").exists():
-            assert server.poll() is None and time.monotonic() < deadline
-            time.sleep(0.05)
+        for line in server.stdout:
+            output += line
+            if "Removed the old NVIDIA runtime" in line:
+                break
+        else:
+            pytest.fail(output)
     finally:
-        server.terminate()
-        output, _ = server.communicate(timeout=30)
-    assert (tmp_path / "runtimes" / runtime.RUNTIME_STACK_ID).is_dir()
-    assert "Removed the old NVIDIA runtime" in output
+        watchdog.cancel()
+        server.kill()
+        server.communicate()
+    assert [path.name for path in (tmp_path / "runtimes").iterdir()] == [runtime.RUNTIME_STACK_ID]
 
 
 # Bugs caught: 0, False positives: 0

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -433,3 +434,25 @@ def test_a_runtime_in_use_is_kept_until_its_user_ends(monkeypatch, tmp_path, how
     runtime.remove_old_runtimes(reports.append)
     assert not old.exists()
     assert "Removed" in reports[1]
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_failed_removal_is_reported_and_finished_by_the_next_run(monkeypatch, tmp_path, capsys):
+    target = _ready_runtime(monkeypatch, tmp_path)
+    stuck = _finished_runtime(tmp_path, "ort1.27.0-py313-v1")
+    other = _finished_runtime(tmp_path, "ort1.28.0-py313-v1")
+    rmtree = shutil.rmtree
+
+    def refuse(path, *args, **kwargs):
+        if stuck.name in str(path):
+            raise PermissionError(13, "still open", str(path))
+        rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(runtime.shutil, "rmtree", refuse)
+    assert runtime.install_runtime() == 0  # the new runtime is fine
+    assert "Could not remove" in capsys.readouterr().out
+    assert not other.exists()
+
+    monkeypatch.setattr(runtime.shutil, "rmtree", rmtree)
+    assert runtime.install_runtime() == 0
+    assert [path for path in tmp_path.iterdir() if path.is_dir()] == [target]

@@ -312,6 +312,16 @@ async def ensure_runtime_gui(ep: str = "auto") -> tuple[bool, RuntimeSetupDialog
     return False, dialog
 
 
+async def _prepare_own_server(ep: str) -> bool:
+    """What a tray that runs the server itself does first. False: do not start."""
+    from .runtime_bootstrap import remove_old_runtimes_at_start
+
+    runtime_ok, _setup_dialog = await ensure_runtime_gui(ep)
+    if runtime_ok:
+        remove_old_runtimes_at_start(log.info)
+    return runtime_ok
+
+
 def diagnostics_log_path() -> Path:
     """Return the visible, user-owned log path used by the tray GUI."""
     override = os.environ.get("RELAY_GUI_LOG_DIR")
@@ -1227,10 +1237,7 @@ def main() -> None:
 
     with loop:
         if service is None:
-            runtime_ok, setup_dialog = loop.run_until_complete(
-                ensure_runtime_gui(settings.requested_ep)
-            )
-            if not runtime_ok:
+            if not loop.run_until_complete(_prepare_own_server(settings.requested_ep)):
                 return
 
         tray = TrayApp(settings, service)
