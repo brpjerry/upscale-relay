@@ -61,6 +61,11 @@ class Pairing:
             **_hashed(code), "expires_at": time.time() + CODE_LIFETIME_S})
         return code
 
+    def code_is_open(self) -> bool:
+        """Whether a code was shown that still pairs a device."""
+        opened = _read(self._code_path)
+        return opened is not None and time.time() < opened["expires_at"]
+
     def pair(self, code: str, name: str) -> tuple[Device, str] | None:
         """The new device and its credential; None for a wrong or expired code."""
         opened = _read(self._code_path)

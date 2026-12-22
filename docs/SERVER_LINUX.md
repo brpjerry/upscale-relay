@@ -143,7 +143,10 @@ relay-server --paired-devices   # lists the paired devices with their ids
 relay-server --revoke 1a2b3c4d  # locks that device out, at once
 ```
 
-Run these as the user the server runs as. They work while the server runs, and
+In the tray app, **Only let in paired devices** on the Server tab does the same.
+Once that is saved, the tab shows the paired devices and a button for a code.
+
+Run these commands as the user the server runs as. They work while the server runs, and
 need no restart. `/status` then needs a credential too, so a browser no longer
 shows it.
 
@@ -178,8 +181,8 @@ the tray controls that service:
   restart or a crash that happened elsewhere.
 - The Server tab edits `RELAY_SERVER_ARGS` in
   `~/.config/upscale-relay/server.env` (execution provider, port, library
-  folders, mDNS), keeps every other option there, and restarts the unit. The
-  models folder is the unit's and is only shown.
+  folders, mDNS, pairing), keeps every other option there, and restarts the
+  unit. The models folder is the unit's and is only shown.
 - The server logs to the journal (`journalctl --user -u upscale-relay-server`).
   The notifications for connecting clients and playback come only from a server
   the tray runs itself.

@@ -292,6 +292,22 @@ def test_the_address_shown_is_one_that_works(app, env_file, monkeypatch, listen,
 
 
 # Bugs caught: 0, False positives: 0
+def test_requiring_pairing_is_an_option_of_the_unit(app, env_file):
+    env_file.write_text("RELAY_SERVER_ARGS=--require-pairing\n")
+    tab = ServerTab(ServiceSettings(env_file))
+    try:
+        assert tab.pairing_check.isChecked()
+        tab.pairing_check.setChecked(False)
+        tab.save()
+        assert parse_args_value(env_file.read_text()) == []
+        tab.pairing_check.setChecked(True)
+        tab.save()
+        assert parse_args_value(env_file.read_text()) == ["--require-pairing"]
+    finally:
+        tab.deleteLater()
+
+
+# Bugs caught: 0, False positives: 0
 def test_a_listening_address_is_shown_and_survives_a_save(app, env_file, monkeypatch):
     env_file.write_text("RELAY_SERVER_ARGS=--listen 192.0.2.7 --listen 127.0.0.1\n")
     tray, _notes = _tray(FakeService(RUNNING), env_file, monkeypatch)

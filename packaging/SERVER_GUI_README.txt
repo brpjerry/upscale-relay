@@ -25,4 +25,6 @@ The optional default-on server log is Documents\upscale-relay-server.log.
 It retains an 8 MiB current log and three rotated snapshots.
 BUILD.txt identifies the exact source commit and build run.
 No Python, CUDA Toolkit, TensorRT, or libmpv installation is needed manually.
-This server currently assumes a trusted LAN. Pairing/TLS are not implemented.
+This server is meant for a trusted LAN: every device that can reach it can use
+it, unless "Only let in paired devices" is on in Configure. There is no TLS, so
+pairing does not protect against someone listening on the network.
