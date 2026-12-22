@@ -543,9 +543,9 @@ class RelayClient:
         self._downlink_sample_bytes = 0
         self._downlink_sample_at = time.monotonic()
         self.errors: list[dict] = []
-        # Set, with the downlink queue ended, when reading the local source
-        # failed or a lost connection could not be resumed: the message the
-        # consumer should show for the ended stream.
+        # Why the downlink ended before its EOS, for the consumer to show:
+        # reading the local source failed, a lost connection could not be
+        # resumed, or the server gave up on the session.
         self.source_error: str | None = None
         self.buffered_ms = 0  # consumer updates; buffer_report loop sends it
         # The buffer the server should keep topped off, when the consumer
@@ -746,6 +746,11 @@ class RelayClient:
                 elif mtype == "error":
                     log.warning("server error: %s", msg)
                     self.errors.append(msg)
+                    if (msg.get("fatal") and self.session is not None
+                            and self.source_error is None):
+                        # The server closes the session next, which ends the
+                        # downlink.
+                        self.source_error = msg.get("message") or "The server ended the session"
                     # Requests are sequential; an error while any request is
                     # pending is that request's answer — fail it immediately.
                     for fut in self._pending.values():

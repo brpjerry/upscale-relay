@@ -1382,10 +1382,19 @@ class Pipeline:
                             self._mapper_proc.finish()  # its frames are all out
                         self._release_mapper()
                 else:
-                    for frame in self._decode(None):
+                    failure = None
+                    try:
+                        frames = self._decoder.decode(None)
+                    except _DAMAGED_PACKET_ERRORS as err:
+                        frames, failure = [], err  # the last frames are lost
+                        log.warning("could not drain the %s decoder: %s", self.video.codec, err)
+                    for frame in frames:
                         self._put_decoded(frame, pkt.epoch)
-                    if self._refused_in_a_row and not self._source_decoded:
-                        raise self._undecodable()
+                    if (failure or self._refused_in_a_row) and not self._source_decoded:
+                        raise SourceDecodeError(
+                            f"the source video cannot be decoded: the {self.video.codec} "
+                            "decoder gave no frame"
+                        ) from failure
                     self._decoder = self._open_decoder()  # spent after drain
                 self._safe_put(self._q_dec, _Eos(epoch=pkt.epoch))
                 continue
@@ -1440,7 +1449,7 @@ class Pipeline:
             av_pkt.dts = pkt.dts if pkt.dts != NO_TS else None
             av_pkt.time_base = self.video.time_base
             self.stats.frames_in += 1
-            frames = self._decode(av_pkt)
+            frames = self._decode(av_pkt, pkt.keyframe)
             decode_ms = (time.perf_counter() - t0) * 1000
             self.stats.add_stage_time("decode", decode_ms)
             trace = self._seek_trace
@@ -1452,8 +1461,8 @@ class Pipeline:
             for frame in frames:
                 self._put_decoded(frame, pkt.epoch)
 
-    def _decode(self, av_pkt: av.Packet | None) -> list[av.VideoFrame]:
-        """Frames completed by a packet, or by the end of the stream (None).
+    def _decode(self, av_pkt: av.Packet, keyframe: bool) -> list[av.VideoFrame]:
+        """Frames completed by a source packet.
 
         A packet the software decoder refuses as damaged is dropped and the
         decoder kept: it goes on from the next packet, whose frames keep their
@@ -1467,20 +1476,37 @@ class Pipeline:
                 self._hw_decode_failed = True
                 log.info("NVDEC decode failed at runtime; falling back to software")
                 self._decoder = self._open_decoder()
-                return self._decode(av_pkt)
+                return self._decode(av_pkt, keyframe)
             if not isinstance(err, _DAMAGED_PACKET_ERRORS):
                 raise
-            self._drop_damaged(av_pkt, err)
-            return []
+            frames = self._restart_at(av_pkt) if keyframe else None
+            if frames is None:
+                self._drop_damaged(av_pkt, err)
+                return []
         if frames:
             self._refused_in_a_row = 0
-            self._source_decoded = True
         return frames
 
-    def _drop_damaged(self, av_pkt: av.Packet | None, err: Exception) -> None:
+    def _restart_at(self, keyframe: av.Packet) -> list[av.VideoFrame] | None:
+        """A refused keyframe in a new decoder; None if that refuses it too.
+
+        A keyframe needs nothing before it, so the decoder may be at fault:
+        earlier damage can jam FFmpeg's VP9 decoder for good. The old decoder
+        stays when the keyframe itself is damaged, for the frames after it.
+        """
+        decoder = self._open_decoder()
+        try:
+            frames = decoder.decode(keyframe)
+        except _DAMAGED_PACKET_ERRORS:
+            return None
+        log.info("restarted the %s decoder at a keyframe", self.video.codec)
+        self._decoder = decoder
+        return frames
+
+    def _drop_damaged(self, av_pkt: av.Packet, err: Exception) -> None:
         self.stats.packets_dropped += 1
         self._refused_in_a_row += 1
-        pts = av_pkt.pts if av_pkt is not None else None
+        pts = av_pkt.pts
         if pts is not None:
             self._pending_dynamic.pop(pts, None)
         now = time.monotonic()
@@ -1493,13 +1519,10 @@ class Pipeline:
                 self.stats.packets_dropped, err,
             )
         if self._refused_in_a_row >= MAX_REFUSED_PACKETS:
-            raise self._undecodable() from err
-
-    def _undecodable(self) -> SourceDecodeError:
-        return SourceDecodeError(
-            f"the source video cannot be decoded: the {self.video.codec} decoder "
-            f"refused {self._refused_in_a_row} packets in a row"
-        )
+            raise SourceDecodeError(
+                f"the source video cannot be decoded: the {self.video.codec} decoder "
+                f"refused {self._refused_in_a_row} packets in a row"
+            ) from err
 
     _HW_PIX_FMTS = {"cuda", "d3d11", "d3d11va_vld", "vaapi", "qsv"}
 
@@ -1524,6 +1547,7 @@ class Pipeline:
             self._discard_until = None
 
     def _put_decoded(self, frame: av.VideoFrame, epoch: int) -> None:
+        self._source_decoded = True
         # Claimed before the discard window so dropped frames free theirs.
         dynamic = (
             self._pending_dynamic.pop(frame.pts, None)

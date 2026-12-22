@@ -175,7 +175,8 @@ def _write_gop_clip(path, encoder: str, frames: int = 3 * _GOP) -> list[float]:
 
 # Bugs caught: 0, False positives: 0
 @pytest.mark.parametrize("encoder", ["libx264", "libx265"])
-def test_one_damaged_source_packet_costs_only_nearby_frames(tmp_path, caplog, encoder):
+def test_one_damaged_source_packet_costs_only_nearby_frames(tmp_path, monkeypatch, caplog, encoder):
+    monkeypatch.delenv("RELAY_NVDEC", raising=False)
     source = tmp_path / "damaged.mkv"
     expected = _write_gop_clip(source, encoder)
     damaged = _GOP + 6  # inside the middle GOP
@@ -189,6 +190,7 @@ def test_one_damaged_source_packet_costs_only_nearby_frames(tmp_path, caplog, en
     assert errors == []
     actual = _video_pts_seconds(io.BytesIO(downlink))
     assert set(actual) < set(expected)  # some frames lost, none retimed
+    assert len(actual) == len(set(actual))
     # The GOPs on either side are complete.
     assert set(expected[:_GOP] + expected[2 * _GOP:]) <= set(actual)
     status = Session._pipeline_status(SimpleNamespace(down_q=queue.Queue()), pipeline)
@@ -213,6 +215,76 @@ def test_source_with_only_damaged_packets_fails_with_a_clear_error(tmp_path, mon
     assert len(errors) == 1
     assert "the source video cannot be decoded" in errors[0] and "h264" in errors[0]
     assert pipeline.stats.packets_dropped == packets
+
+
+class FaultyDecoder:
+    """A software decoder that ``fault(decoder, packet)`` can make fail; the
+    packet is None when it is drained."""
+
+    def __init__(self, decoder, fault):
+        self._decoder, self._fault = decoder, fault
+        self.jammed = False
+
+    def decode(self, packet):
+        self._fault(self, packet)
+        return self._decoder.decode(packet)
+
+
+def _install_fault(monkeypatch, fault) -> None:
+    monkeypatch.delenv("RELAY_NVDEC", raising=False)
+    open_decoder = Pipeline._open_decoder
+    monkeypatch.setattr(
+        Pipeline, "_open_decoder", lambda self: FaultyDecoder(open_decoder(self), fault),
+    )
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_decoder_jammed_by_a_damaged_packet_recovers(tmp_path, monkeypatch):
+    # FFmpeg's VP9 decoder did this: after some damaged packets it answered
+    # every later one, healthy or not, with EAGAIN or EINVAL.
+    source = tmp_path / "source.mkv"
+    expected = _write_gop_clip(source, "libx264")
+    damaged_ms = round(expected[_GOP + 6] * 1000)
+
+    def fault(decoder, packet):
+        if packet is not None and round(float(packet.pts * packet.time_base) * 1000) == damaged_ms:
+            decoder.jammed = True
+        if decoder.jammed:
+            raise av.error.BlockingIOError(11, "Resource temporarily unavailable")
+
+    _install_fault(monkeypatch, fault)
+    downlink, errors, _pipeline = relay_epoch(source, (64, 64))
+
+    assert errors == []
+    actual = _video_pts_seconds(io.BytesIO(downlink))
+    assert set(expected[:_GOP] + expected[2 * _GOP:]) <= set(actual) <= set(expected)
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("decoded", [True, False])
+def test_a_decoder_that_fails_at_the_end_of_the_source(tmp_path, monkeypatch, decoded):
+    # The end only loses the frames still in the decoder, unless there never
+    # was one: that must not look like a video that played to its end.
+    source = tmp_path / "source.mkv"
+    expected = _write_gop_clip(source, "libx264", frames=_GOP)
+
+    def fault(_decoder, packet):
+        if packet is None:
+            raise av.error.InvalidDataError(1094995529, "Invalid data")
+
+    _install_fault(monkeypatch, fault)
+    if not decoded:
+        monkeypatch.setattr(FaultyDecoder, "decode", lambda self, packet: (
+            [] if packet is not None else fault(self, None)))
+    downlink, errors, pipeline = relay_epoch(source, (64, 64))
+
+    assert pipeline.stats.packets_dropped == 0
+    if decoded:
+        assert errors == []
+        actual = _video_pts_seconds(io.BytesIO(downlink))
+        assert actual and set(actual) <= set(expected)
+    else:
+        assert len(errors) == 1 and "the source video cannot be decoded" in errors[0]
 
 
 # Bugs caught: 0, False positives: 0
