@@ -131,6 +131,19 @@ Anyone who can reach an address the server listens on can use the server, unless
 it requires pairing; which networks can reach it is up to routing and the
 firewall.
 
+### Reusing held frames (optional)
+
+Animation often holds a drawing for two or three frames. With
+`--reuse-held-frames` in `RELAY_SERVER_ARGS` the server runs the model once for
+such a drawing and sends the result again for the repeats, each at its own time.
+That saves GPU work and power; `held_frames` in `/status` shows how much.
+
+Compressed repeats are rarely identical, so frames that differ by less than can
+be seen count as repeats: no block of 8x8 pixels by more than one of 255
+brightness levels on average. On the lossless quality levels only identical
+frames count, which compressed videos hardly have. The option is off by default,
+because very slow movement can come close to that limit.
+
 ### Pairing (optional)
 
 By default the server lets in every device. With `--require-pairing` in

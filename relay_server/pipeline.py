@@ -75,6 +75,7 @@ from .display_mapping import (
     container_fill,
     decide,
 )
+from .held_frames import HeldFrames
 from .source_color import bitstream_color
 
 log = logging.getLogger("relay.pipeline")
@@ -257,6 +258,8 @@ class _Frame:
     release_rgb: Callable[[], None] | None = None  # frees leased shm_out slot
     hdr: DynamicHdr | None = None  # source dynamic metadata to write back
     static_hdr: StaticHdr | None = None  # the frame's static metadata, ditto
+    # The picture is that of the frame before in the same epoch: no pixels here.
+    repeats: bool = False
 
     def release(self) -> None:
         self.rgb = None
@@ -397,6 +400,8 @@ class PipelineStats:
     frames_in: int = 0
     frames_out: int = 0
     packets_dropped: int = 0  # damaged source packets the decoder refused
+    frames_reused: int = 0  # repeats of a held frame that the model was spared
+    frames_modelled: int = 0
     last_pts_out: int = NO_TS
     fps: float = 0.0
     paused_for_backpressure: bool = False
@@ -449,6 +454,7 @@ class Pipeline:
         display_target: DisplayTarget | None = None,
         buffer_target_ms: int = HIGH_WATERMARK_MS,
         auto: AutoPreset | None = None,
+        reuse_held_frames: bool = False,
     ):
         # close() is a native-resource barrier. Install its coordination before
         # constructing any native state so every fully published Pipeline has
@@ -733,6 +739,12 @@ class Pipeline:
             # seconds before the target the stream is emitted from the keyframe
             # instead, so the client lands early rather than waiting.
             self.seek_discard_max_s = seek_discard_max_s
+            # Spares the model a frame that repeats the one before. The
+            # lossless tiers promise the source's own picture: exact ones only.
+            self._held = (
+                HeldFrames(exact=quality_tier.startswith("lossless"))
+                if reuse_held_frames else None)
+            self._last_out: av.VideoFrame | None = None  # finish thread, for repeats
             self._seek_trace: SeekTrace | None = None  # decode thread
             self._finish_trace: SeekTrace | None = None  # finish thread
             self._seek_keyframe_seen = False  # decode thread
@@ -1166,6 +1178,7 @@ class Pipeline:
             self._reformatter = None
             self._crop_reformatter = None
             self._finish_rgb_frame = None
+            self._last_out = None
             self._in_reformatter = None
             elapsed = time.perf_counter() - started
             log.info(
@@ -1233,6 +1246,14 @@ class Pipeline:
         self._dynamic_hdr = self._deep_hevc and self.video.codec == "hevc" and (
             self._hdr_signalling or self._source_color is None
         )
+
+    def held_frames_report(self) -> dict | None:
+        """How many frames repeated the one before; None: they are not looked for."""
+        if self._held is None or self.upscaler is None:
+            return None
+        reused = self.stats.frames_reused
+        total = reused + self.stats.frames_modelled
+        return {"reused": reused, "rate": round(reused / total, 3) if total else 0.0}
 
     def hdr_metadata_report(self) -> dict | None:
         """HDR metadata written into the downlink, for GET /status."""
@@ -1351,6 +1372,8 @@ class Pipeline:
                 self._seek_trace = item.trace
                 self._seek_keyframe_seen = False
                 self._refused_in_a_row = 0
+                if self._held is not None:
+                    self._held.reset()
                 if item.trace is not None:
                     item.trace.flush_seen_ms = (
                         time.perf_counter() - item.trace.requested_at
@@ -1593,6 +1616,11 @@ class Pipeline:
         if epoch < self._epoch:
             return
         if self.upscaler is not None:
+            if self._held is not None and self._held.repeats(frame):
+                self._safe_put(self._q_dec, _Frame(
+                    epoch=epoch, pts=frame.pts, repeats=True, hdr=dynamic, static_hdr=static,
+                ))
+                return
             # Convert to RGB on the decode thread so swscale runs in parallel
             # with GPU inference instead of idling the worker between frames.
             t_rgb = time.perf_counter()
@@ -1621,7 +1649,10 @@ class Pipeline:
             if item.epoch < self._epoch:
                 item.release()
                 continue
-            if self.upscaler is not None:
+            if item.repeats:
+                self.stats.frames_reused += 1
+            elif self.upscaler is not None:
+                self.stats.frames_modelled += 1
                 t0 = time.perf_counter()
                 src_rgb = item.rgb
                 item.rgb = None
@@ -1674,6 +1705,7 @@ class Pipeline:
             if isinstance(item, _FlushCmd):
                 self._open_mux()  # abandon the old epoch's container
                 self._pending_out_hdr.clear()
+                self._last_out = None
                 self._finish_trace = item.trace
                 self._need_discontinuity = True
                 continue
@@ -1710,38 +1742,14 @@ class Pipeline:
                 continue
 
             t0 = time.perf_counter()
-            try:
-                if item.rgb is not None:
-                    rgb = item.rgb
-                elif self._crop_box is not None:
-                    # Inferred frames are already RGB. Passthrough+cover needs one
-                    # conversion before the array crop; keep its swscale context
-                    # separate from the final scale/format conversion.
-                    crop_source = self._source_color.to_rgb(
-                        self._crop_reformatter, item.frame, self._rgb_format,
-                    )
-                    rgb = crop_source.to_ndarray(format=self._rgb_format)
-                else:
-                    rgb = None
-                if rgb is not None:
-                    if self._crop_box is not None:
-                        x, y, crop_w, crop_h = self._crop_box
-                        rgb = rgb[y:y + crop_h, x:x + crop_w]
-                    out = self._rgb_to_video_frame(rgb)
-                    # _rgb_to_video_frame copied into libav's buffer; release any leased
-                    # shm_out slot before swscale and encode so the worker can reuse it.
-                    del rgb
-                    item.release()
-                else:
-                    out = item.frame
-            finally:
-                item.release()
-            if (out.width, out.height, out.format.name) != (self.out_w, self.out_h, self._enc_pix_fmt):
-                # Single swscale pass: scale + pixel format together.
-                out = self._source_color.to_output(
-                    self._reformatter, out, width=self.out_w, height=self.out_h,
-                    pix_fmt=self._enc_pix_fmt, interpolation=self._interpolation,
-                )
+            if item.repeats:
+                # Encoded again as its own frame. Its pixels are libav's, not
+                # the model's buffer, which the first use released.
+                out = self._last_out
+            else:
+                out = self._fit(item)
+                if self._held is not None:
+                    self._last_out = out
             out.pts = item.pts
             out.time_base = self.video.time_base
             t1 = time.perf_counter()
@@ -1760,6 +1768,43 @@ class Pipeline:
             self.stats.add_stage_time("encode", (time.perf_counter() - t1) * 1000)
             self.stats.tick_out(item.pts if item.pts is not None else NO_TS)
             self._flush_chunk(item.epoch, item.pts, keyframe)
+
+    def _fit(self, item: _Frame) -> av.VideoFrame:
+        """The picture as the encoder takes it, in a frame of its own; the
+        item's leased buffer is released."""
+        try:
+            if item.rgb is not None:
+                rgb = item.rgb
+            elif self._crop_box is not None:
+                # Inferred frames are already RGB. Passthrough+cover needs one
+                # conversion before the array crop; keep its swscale context
+                # separate from the final scale/format conversion.
+                crop_source = self._source_color.to_rgb(
+                    self._crop_reformatter, item.frame, self._rgb_format,
+                )
+                rgb = crop_source.to_ndarray(format=self._rgb_format)
+            else:
+                rgb = None
+            if rgb is not None:
+                if self._crop_box is not None:
+                    x, y, crop_w, crop_h = self._crop_box
+                    rgb = rgb[y:y + crop_h, x:x + crop_w]
+                out = self._rgb_to_video_frame(rgb)
+                # _rgb_to_video_frame copied into libav's buffer; release any leased
+                # shm_out slot before swscale and encode so the worker can reuse it.
+                del rgb
+                item.release()
+            else:
+                out = item.frame
+        finally:
+            item.release()
+        if (out.width, out.height, out.format.name) != (self.out_w, self.out_h, self._enc_pix_fmt):
+            # Single swscale pass: scale + pixel format together.
+            out = self._source_color.to_output(
+                self._reformatter, out, width=self.out_w, height=self.out_h,
+                pix_fmt=self._enc_pix_fmt, interpolation=self._interpolation,
+            )
+        return out
 
     def _with_hdr_signalling(self, av_pkt: av.Packet) -> av.Packet:
         """The encoded packet with the HDR metadata its encoder cannot write:

@@ -177,6 +177,7 @@ class Session:
                  default_resize_algorithm: str = DEFAULT_RESIZE_ALGORITHM,
                  lossless_hevc_profile: str = DEFAULT_LOSSLESS_HEVC_PROFILE,
                  seek_discard_max_s: float | None = None,
+                 reuse_held_frames: bool = False,
                  display_mapper: DisplayMapper | None = None,
                  resume_grace_s: float = 0.0,
                  auto: AutoPreset | None = None):
@@ -200,6 +201,7 @@ class Session:
         self.default_resize_algorithm = default_resize_algorithm
         self.lossless_hevc_profile = lossless_hevc_profile
         self.seek_discard_max_s = seek_discard_max_s
+        self.reuse_held_frames = reuse_held_frames
         # capabilities.display_mapping (PROTOCOL §3.6); None: not offered.
         self.display_mapper = display_mapper
         self.source_kind = "uplink"
@@ -668,6 +670,7 @@ class Session:
                 resize_algorithm=resize_algorithm,
                 lossless_hevc_profile=self.lossless_hevc_profile,
                 seek_discard_max_s=self.seek_discard_max_s,
+                reuse_held_frames=self.reuse_held_frames,
                 aux_source_path=(resolved_path if self.aux_track_mode == "muxed" else None),
                 embed_aux_attachments=self.aux_attachment_mode == "embedded",
                 high_bit_depth=high_bit_depth,
@@ -1063,6 +1066,7 @@ class Session:
             "provider": getattr(p.upscaler, "active_provider", None),
             "active_stages": list(getattr(p, "active_stage_names", ())),
             "model_skipped_by_bounds": bool(getattr(p, "model_skipped_by_bounds", False)),
+            "held_frames": p.held_frames_report(),
             "last_seek": p.stats.last_seek.report() if p.stats.last_seek else None,
             # Auto sessions only: the range picked (null bound: the last one).
             **({"auto": dict(p.auto)} if getattr(p, "auto", None) is not None else {}),
