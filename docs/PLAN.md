@@ -290,12 +290,15 @@ its design and acceptance gates are recorded in the [Android muxed-aux plan](htt
 
 ## Future/stretch work
 
-- A server GUI or web dashboard over the existing status/control surfaces.
+- A web dashboard over the existing status/control surfaces. (The tray GUI,
+  `relay-server-gui`, already covers Windows and Linux desktops.)
 - User-defined VapourSynth pre/post stages, with live mode restricted to
   frame-count- and timestamp-preserving filters.
 - Persistent offline render queue with resumable jobs, output retention, and
   client-side queue/library views.
 - QUIC transport if measurements show a material benefit over the current
+  framed TCP connections.
+
 ## Current risks and open questions
 
 - An intermittent native server crash has occurred during full 4K

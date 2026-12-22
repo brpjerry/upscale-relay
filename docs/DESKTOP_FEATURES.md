@@ -200,5 +200,6 @@ The full Linux suite passed on 2026-09-26: **344 passed, 4 skipped**, using
 Wayland and headless passthrough checks also passed for both sources. This is not
 a new GPU throughput benchmark. Windows playback smoke still needs a Windows
 machine with the documented libmpv DLL; it was not run on this Linux host.
-Automatic network recovery, actionable performance warnings, fullscreen settings
-access, recents, and backups remain outside these changes.
+Actionable performance warnings, fullscreen settings access, recents, and backups
+remain outside these changes; the
+[comparison with Android](DESKTOP_ANDROID_PARITY.md) lists what is still open.
