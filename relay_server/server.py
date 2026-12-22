@@ -22,6 +22,7 @@ import signal
 import sys
 import weakref
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
@@ -54,11 +55,15 @@ from upscale_cli.manifest import (
 
 from .display_mapping import DisplayMapper
 from .mdns import MdnsAdvertiser
+from .pairing import CODE_LIFETIME_S, Pairing
 from .pipeline import AutoPreset
 from .session import Session, State
 from .library import SORT_KEYS as LIBRARY_SORT_KEYS, LibraryPathError, MediaLibrary
 
 log = logging.getLogger("relay.server")
+PAIRING_REQUIRED = (
+    "This server only lets in paired devices. Pair this one with a code from the "
+    "server (relay-server --pair), in a client that supports pairing.")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 if sys.platform == "win32":
@@ -151,6 +156,8 @@ def discover_auto(
 # PIPELINE_CLOSE_TIMEOUT_S is the documented 45 s worst case, and clients poll
 # for 60 s); tests/test_server_status_contract.py holds the numbers together.
 CONTROL_HEARTBEAT_S = 20.0
+# With pairing: how soon a revoked device that says nothing is noticed.
+PAIRING_CHECK_S = 5.0
 # How long a session whose client asked for resume (open_session.resume,
 # PROTOCOL §1.2) is held after its control connection ends, for that client
 # to reconnect and take it over. Production holds at the watermark meanwhile,
@@ -172,8 +179,11 @@ class RelayServer:
                  server_id: str | None = None,
                  display_mapper: DisplayMapper | None = None,
                  resume_grace_s: float = SESSION_RESUME_GRACE_S,
-                 listen: Iterable[str] = ()):
+                 listen: Iterable[str] = (),
+                 pairing: Pairing | None = None):
         self.port = port
+        # The devices let in; None: every device that can reach the server.
+        self.pairing = pairing
         # The addresses both ports are opened on; none: every interface.
         self.listen = tuple(dict.fromkeys(listen))
         # 0 turns resume off: capabilities.session_resume is false.
@@ -210,8 +220,10 @@ class RelayServer:
         # line when a not-yet-seen IP connects or a session starts playing.
         self.event_callback: Callable[[str], None] | None = None
         self._seen_ips: set[str] = set()
-        self.app = web.Application()
+        self.app = web.Application(middlewares=[self._only_paired] if pairing is not None else [])
         self.app.router.add_get("/control", self.handle_control)
+        if pairing is not None:
+            self.app.router.add_post("/pair", self.handle_pair)
         self.app.router.add_get("/status", self.handle_status)
         if self.library is not None:
             self.app.router.add_get("/library", self.handle_library)
@@ -353,7 +365,67 @@ class RelayServer:
             )
         return cleanup_ok
 
+    # -- pairing (PROTOCOL §7) ---------------------------------------------------
+
+    def _authorized(self, request: web.Request) -> bool:
+        if self.pairing is None:
+            return True
+        scheme, _, credential = request.headers.get("Authorization", "").partition(" ")
+        return scheme.lower() == "bearer" and self.pairing.allows(credential.strip())
+
+    @web.middleware
+    async def _only_paired(self, request: web.Request, handler) -> web.StreamResponse:
+        """Every request needs a credential, except those whose handler asks
+        for something of its own: pairing takes the code, the control channel
+        refuses in its own protocol, and an attachment has its session's token."""
+        if (request.match_info.handler in (
+                self.handle_pair, self.handle_control, self.handle_attachment)
+                or self._authorized(request)):
+            return await handler(request)
+        return web.json_response(
+            {"error": "pairing_required", "message": PAIRING_REQUIRED},
+            status=401, headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    async def handle_pair(self, request: web.Request) -> web.Response:
+        assert self.pairing is not None
+        try:
+            body = await request.json()
+            code, name = body["code"], body.get("device_name", "")
+            if not isinstance(code, str) or not isinstance(name, str):
+                raise TypeError
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return web.json_response(
+                {"error": "bad_request", "message": "expected {code, device_name}"}, status=400)
+        paired = self.pairing.pair(code, name)
+        if paired is None:
+            log.info("pairing refused for %s: wrong or expired code", request.remote)
+            return web.json_response(
+                {"error": "pairing_failed", "message": (
+                    "That code is wrong or no longer valid. If it keeps failing, "
+                    "have the server show a new one.")}, status=403)
+        device, credential = paired
+        log.info("paired %r (%s) from %s", device.name, device.id, request.remote)
+        self._emit_event(f"Device paired: {device.name}")
+        return web.json_response(
+            {"device_id": device.id, "credential": credential},
+            headers={"Cache-Control": "no-store"})
+
     # -- control channel -------------------------------------------------------
+
+    async def _messages(self, ws: web.WebSocketResponse):
+        """What ``ws`` receives until it ends. With pairing also None now and
+        then: a device could keep its session by saying nothing once revoked."""
+        while True:
+            try:
+                async with asyncio.timeout(None if self.pairing is None else PAIRING_CHECK_S):
+                    raw = await ws.receive()  # pings are answered in here
+            except TimeoutError:
+                yield None
+                continue
+            if raw.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED):
+                return
+            yield raw
 
     async def handle_control(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=CONTROL_HEARTBEAT_S)
@@ -373,8 +445,16 @@ class RelayServer:
         # resumable session held.
         connection_ended = False
         try:
-            async for raw in ws:
-                if raw.type != WSMsgType.TEXT:
+            async for raw in self._messages(ws):
+                if not self._authorized(request):
+                    # Also in the middle of a session, whose device was revoked.
+                    log.info("control connection from %s refused: not paired", peer_ip)
+                    await ws.send_str(json.dumps({
+                        "type": "error", "code": "pairing_required",
+                        "message": PAIRING_REQUIRED, "fatal": True,
+                    }))
+                    break
+                if raw is None or raw.type != WSMsgType.TEXT:
                     continue
                 try:
                     msg = json.loads(raw.data)
@@ -892,6 +972,7 @@ async def main_async(args) -> None:
         server_id=server_id,
         display_mapper=display_mapper,
         listen=args.listen or (),
+        pairing=Pairing() if args.require_pairing else None,
     )
     try:
         await server.start()
@@ -922,6 +1003,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--listen", action="append", type=listen_address, metavar="ADDRESS",
         help="IP address of this computer to accept connections on, for the control "
              "and the media port; repeat for several (default: every interface)",
+    )
+    parser.add_argument(
+        "--require-pairing", action="store_true",
+        help="only let in devices that were paired with a code from --pair "
+             "(default: every device that can reach the server)",
+    )
+    # Each of these does one thing and exits, also while the server runs.
+    pairing = parser.add_mutually_exclusive_group()
+    pairing.add_argument(
+        "--pair", action="store_true",
+        help="show a code that pairs one device, then exit",
+    )
+    pairing.add_argument(
+        "--paired-devices", action="store_true", help="list the paired devices, then exit",
+    )
+    pairing.add_argument(
+        "--revoke", metavar="ID",
+        help="lock out the paired device with this id (see --paired-devices), then exit",
     )
     parser.add_argument("--ep", default="auto", choices=["auto", "tensorrt", "cuda", "dml", "cpu"])
     parser.add_argument(
@@ -972,6 +1071,33 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _manage_pairing(args) -> int | None:
+    """Do what --pair, --paired-devices or --revoke asks and return the exit
+    status; None if none of them was given."""
+    pairing = Pairing()
+    if args.pair:
+        code = pairing.open_code()
+        print(f"Pairing code: {code[:3]} {code[3:]}\n"
+              f"Enter it on the device within {CODE_LIFETIME_S // 60} minutes. It pairs one device.\n"
+              "The server asks for it only while it runs with --require-pairing.")
+        return 0
+    if args.paired_devices:
+        devices = pairing.devices()
+        for device in devices:
+            print(f"{device.id}  {device.name}  "
+                  f"(paired {datetime.fromtimestamp(device.paired_at):%b %d, %Y})")
+        if not devices:
+            print("No paired devices.")
+        return 0
+    if args.revoke is not None:
+        if pairing.revoke(args.revoke):
+            print(f"Revoked {args.revoke}.")
+            return 0
+        print(f"relay-server: no paired device has the id {args.revoke!r}", file=sys.stderr)
+        return 1
+    return None
+
+
 def _activate_linux_runtime() -> None:
     """Linux: put the managed NVIDIA runtime in place before anything imports
     onnxruntime, or say how to get one.  Passthrough sessions never need it."""
@@ -1007,6 +1133,9 @@ def main() -> None:
         from .runtime_bootstrap import install_runtime
 
         sys.exit(install_runtime())
+    managed = _manage_pairing(args)
+    if managed is not None:
+        sys.exit(managed)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
     if sys.platform.startswith("linux"):

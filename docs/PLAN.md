@@ -229,7 +229,9 @@ path mapping remains planned; see
 - **SMB:** OS-mounted shares and Windows UNC library roots work now. A direct
   `smb://` browser with credential storage is not implemented.
 - **Pairing:** server advertisement and desktop/Android discovery are implemented.
-  Add a first-connect code, persistent client credentials, and optional TLS.
+  A server can require pairing (`--require-pairing`, PROTOCOL §7.1): a code pairs
+  a device, which keeps a credential of its own that can be revoked. The clients
+  cannot pair yet, and there is no TLS.
 - **Model management:** discovery, selection, and mid-play switching work now.
   Add directory watching, manifest validation UX, and benchmark metadata in
   capabilities.

@@ -98,7 +98,9 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   `--seek-discard-max-s S` (keyframe-accurate escape hatch), `--ffmpeg PATH`
   (default `$RELAY_FFMPEG`, else `ffmpeg` on PATH; probes Vulkan `libplacebo`
   at startup before advertising `capabilities.display_mapping`),
-  `--no-display-mapping`, `--no-mdns`, `--install-nvidia-runtime` (Linux).
+  `--no-display-mapping`, `--no-mdns`, `--install-nvidia-runtime` (Linux),
+  `--require-pairing` (off by default, PROTOCOL §7.1), and the one-shot
+  `--pair`, `--paired-devices`, `--revoke ID` (`relay_server/pairing.py`).
 - **Env flags:** `RELAY_NVDEC=1` (server hw source decode — off by default,
   crashes concurrently with NVENC), `RELAY_HDR_SURFACE=force|off`,
   `RELAY_HDR_WINDOWS=1`, `RELAY_HWDEC=<mpv hwdec>` (e.g. `auto-copy-safe`,
@@ -309,6 +311,8 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
 - **Lost media connections** (PROTOCOL §1.3): `RelayClient` replaces them and
   then calls `on_media_reattached`, which must seek: a replacement carries only
   epochs newer than the interrupted one, in both directions.
+- **Pairing:** a new HTTP route is covered by `RelayServer._only_paired` without
+  doing anything; never log a pairing code or a credential.
 - **Auto:** a valid `<models-dir>/auto.json` (`upscale_cli/auto_config.py`)
   adds `Auto` as the first `capabilities.models` entry (no `scale_factor`)
   and reserves the name; `Pipeline(auto=AutoPreset)` picks and display-trims

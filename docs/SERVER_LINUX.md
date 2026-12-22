@@ -127,8 +127,29 @@ It takes effect with `systemctl --user restart upscale-relay-server`. An address
 that the computer does not have (yet) makes the server fail to start; the unit
 tries again every 5 seconds. mDNS then announces only the IPv4 addresses among
 them, on their networks only, and nothing at all for `--listen 127.0.0.1` alone.
-Anyone who can reach an address the server listens on can use the server; which
-networks can reach it is up to routing and the firewall.
+Anyone who can reach an address the server listens on can use the server, unless
+it requires pairing; which networks can reach it is up to routing and the
+firewall.
+
+### Pairing (optional)
+
+By default the server lets in every device. With `--require-pairing` in
+`RELAY_SERVER_ARGS`, and after a restart, a device has to be paired once before it
+can browse the library, play files or open a session:
+
+```bash
+relay-server --pair             # shows a code for one device, valid for 10 minutes
+relay-server --paired-devices   # lists the paired devices with their ids
+relay-server --revoke 1a2b3c4d  # locks that device out, at once
+```
+
+Run these as the user the server runs as. They work while the server runs, and
+need no restart. `/status` then needs a credential too, so a browser no longer
+shows it.
+
+Pairing does not encrypt anything. Someone who can listen on the network can read
+a device's credential and use it, so it is no replacement for a trusted network
+or a VPN.
 
 `http://<server>:8590/status` reports per-session pipeline fps and per-stage
 timings, as on Windows.
