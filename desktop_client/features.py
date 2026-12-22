@@ -318,7 +318,8 @@ class DesktopFeatures:
         if (not sample.stable or self._paused or self._transitioning
                 or self._session_source not in ("uplink", "server_file")
                 or not getattr(self.client, "connected", True)
-                or getattr(self.client, "resuming", False)):
+                or getattr(self.client, "resuming", False)
+                or getattr(self.client, "reattaching", False)):
             self._keep_up.pause()
             return
         if (not self._keep_up.sample(

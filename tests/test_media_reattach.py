@@ -8,7 +8,9 @@ import asyncio
 
 import pytest
 
+import relay_client_core.client as client_module
 import relay_server.session as session_module
+from media_proxy import MediaProxy
 from ports import free_port_pair
 from relay_client_core import RelayClient, SessionConfig
 from relay_protocol import DIR_DOWNLINK, DIR_UPLINK, build_handshake, read_packet
@@ -42,6 +44,7 @@ class Playing:
     def __init__(self, source, kind: str, **config):
         self.source, self.kind, self.config = source, kind, config
         self.writers = []  # a StreamWriter nobody holds closes its socket
+        self.events = []  # what the client told its consumer
 
     async def __aenter__(self):
         self.server = RelayServer("models", free_port_pair(), library_root=str(self.source.parent))
@@ -54,6 +57,9 @@ class Playing:
             model="passthrough", quality_tier="lossless-ffv1", display_w=64, display_h=64,
             **self.config))
         self.session = self.server.sessions[self.info.session_id]
+        self.proxy = MediaProxy(self.info.media_port)
+        await self.proxy.start()
+        self.info.media_port = self.proxy.port
         await self.client.attach_media()
         await self.client.start_uplink()
         await self.client.play()
@@ -66,6 +72,7 @@ class Playing:
         finally:
             for writer in self.writers:
                 writer.close()
+            await self.proxy.stop()
             await self.server.stop()
             await asyncio.gather(
                 *(writer.wait_closed() for writer in self.writers), return_exceptions=True)
@@ -73,6 +80,26 @@ class Playing:
     def lose_downlink(self):
         self.session.down_q._maxsize = 1  # no room: the next chunk already waits
         self.session._media_connections[DIR_DOWNLINK][0].transport.abort()
+
+    def recover_at(self, target_pts: int) -> None:
+        """Go on at ``target_pts`` once lost connections are replaced, as a
+        player goes on at its position."""
+        def seek():
+            self.events.append("reattached")
+            self.seek = asyncio.ensure_future(self.client.seek(target_pts))
+        self.client.on_media_lost = lambda: self.events.append("lost")
+        self.client.on_media_reattached = seek
+
+    async def received_epoch(self, epoch: int, seconds: float) -> list[int]:
+        """The PTS of the first ``seconds`` of ``epoch``, from the client's queue."""
+        packets = []
+        while not packets or packets[-1].pts < packets[0].pts + seconds * 1000:
+            packet = await self.client.downlink_queue().get()
+            assert packet is not None, self.client.source_error
+            if packet.epoch == epoch:
+                packets.append(packet)
+        assert packets[0].discontinuity
+        return demux_downlink_pts(packets)
 
     async def attach(self, direction):
         """A media connection of this test's own: (reader, writer, reply)."""
@@ -258,5 +285,137 @@ def test_a_session_about_to_close_accepts_no_replacement(source):
             playing.session.mark_closing()
             _reader, _writer, reply = await playing.attach(DIR_DOWNLINK)
             assert reply == b"\x01"
+
+    _run(scenario)
+
+
+# -- the client ---------------------------------------------------------------
+
+@pytest.fixture
+def quick_retries(monkeypatch):
+    monkeypatch.setattr(client_module, "RESUME_RETRY_DELAYS_S", (0.1, 0.2))
+    monkeypatch.setattr(client_module, "RESUME_RETRY_MAX_S", 0.3)
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("kind,lost", [
+    ("uplink", ["uplink"]), ("uplink", ["downlink"]), ("uplink", []), ("server_file", []),
+], ids=["upload", "download", "both", "library-download"])
+def test_a_client_goes_on_after_its_media_was_cut_for_a_while(source, quick_retries, kind, lost):
+    async def scenario():
+        async with Playing(source, kind) as playing:
+            client = playing.client
+            playing.recover_at(70_000)
+            playing.proxy.cut(*lost)
+            await _until(lambda: client.reattaching)
+            await asyncio.sleep(1.5)
+            assert client.reattaching and playing.events == ["lost"]
+            await playing.proxy.start()
+            pts = await playing.received_epoch(1, 2)
+            assert pts[0] == 70_000 and pts == sorted(set(pts))
+            assert playing.events == ["lost", "reattached"] and not client.reattaching
+            assert client.connected and client.source_error is None
+            # As usable as before: the next seek is an ordinary one.
+            await client.seek(target_pts=20_000)
+            assert (await playing.received_epoch(2, 1))[0] == 20_000
+            await client.teardown()
+            assert not playing.server.sessions
+
+    _run(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_client_replaces_its_media_after_resuming_a_lost_control_connection(source, quick_retries):
+    async def scenario():
+        async with Playing(source, "uplink") as playing:
+            client = playing.client
+            playing.recover_at(70_000)
+            resumed = asyncio.Event()
+            client.on_reconnected = resumed.set
+            playing.proxy.cut()
+            client._ws._conn.transport.abort()
+            await resumed.wait()
+            await playing.proxy.start()
+            assert (await playing.received_epoch(1, 1))[0] == 70_000
+            assert client.connected and playing.events == ["lost", "reattached"]
+
+    _run(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_client_gives_up_when_the_media_stays_away(source, quick_retries, monkeypatch):
+    monkeypatch.setattr(client_module, "MEDIA_REATTACH_S", 1.0)
+
+    async def scenario():
+        async with Playing(source, "server_file") as playing:
+            client = playing.client
+            playing.recover_at(0)
+            playing.proxy.cut()
+            while await client.downlink_queue().get() is not None:
+                pass
+            assert "could not be restored" in client.source_error
+            assert playing.events == ["lost"] and not client.reattaching
+            await client.teardown()  # the control connection still answers
+
+    _run(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("reason", ["old-server", "session-over"])
+def test_a_client_ends_playback_when_nothing_can_be_replaced(source, quick_retries, reason):
+    async def scenario():
+        async with Playing(source, "server_file") as playing:
+            client = playing.client
+            playing.recover_at(0)
+            started = asyncio.get_running_loop().time()
+            if reason == "old-server":
+                client.capabilities.pop("media_reattach")
+                playing.proxy.cut()
+            else:
+                await playing.session.close()
+            while await client.downlink_queue().get() is not None:
+                pass
+            assert asyncio.get_running_loop().time() - started < 5
+            assert "reattached" not in playing.events
+            if reason == "old-server":
+                assert playing.events == [] and client.source_error is None  # as before
+
+    _run(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_media_lost_after_the_last_packet_leaves_playback_alone(tmp_path, quick_retries, monkeypatch):
+    # The player still has the end of the video to show.
+    monkeypatch.setattr(client_module, "MEDIA_REATTACH_S", 0.5)
+    path = tmp_path / "short.mkv"
+    make_sample(str(path), frames=80, width=64, height=64, fps=10)
+
+    async def scenario():
+        async with Playing(path, "server_file") as playing:
+            client, queue = playing.client, playing.client.downlink_queue()
+            playing.recover_at(3_000)
+            while not (await queue.get()).eos:
+                pass
+            playing.proxy.cut()
+            await _until(lambda: client._media_gone)
+            assert playing.events == [] and client.source_error is None and queue.qsize() == 0
+            # Going back needs the connection again.
+            await playing.proxy.start()
+            await client.seek(target_pts=1_000)
+            assert (await playing.received_epoch(2, 1))[0] == 3_000
+            assert playing.events == ["lost", "reattached"]
+
+    _run(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_session_can_be_torn_down_while_its_media_is_away(source, quick_retries):
+    async def scenario():
+        async with Playing(source, "uplink") as playing:
+            playing.recover_at(0)
+            playing.proxy.cut()
+            await _until(lambda: playing.client.reattaching)
+            await playing.client.teardown()  # acknowledged: raises nothing
+            assert not playing.server.sessions and playing.events == ["lost"]
 
     _run(scenario)

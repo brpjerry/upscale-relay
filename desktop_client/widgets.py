@@ -647,10 +647,14 @@ class VideoNotice(QLabel):
             height = self.heightForWidth(width)
         return QRect(video.center().x() - width // 2, video.y() + self._MARGIN, width, height)
 
-    def show_text(self, text: str) -> None:
+    def show_text(self, text: str, *, stay: bool = False) -> None:
+        """``stay``: until dismiss(), for a state that ends by itself."""
         self.setText(text)
         self._reveal.show(self._geometry())
-        self._timer.start()
+        if stay:
+            self._timer.stop()
+        else:
+            self._timer.start()
 
     def reposition(self) -> None:
         if self._reveal.shown:

@@ -112,6 +112,9 @@ _SERVER_PAGE_SIZE = 100
 _RECONNECT_DELAYS_S = (0.0, 2.0, 5.0)
 _RELEASE_WAIT_NOTE = "Waiting for the server to release the previous session…"
 _RESUMING_NOTE = "Lost the connection to the server; reconnecting while the buffer plays…"
+_REATTACHING_NOTE = "Lost the video connection. Reconnecting…"
+# A replacement usually takes a moment: no message over the video before this.
+_REATTACHING_NOTICE_S = 1.0
 # The reconnect after a teardown the server never acknowledged runs inside the
 # uninterruptible teardown: bound each attempt like one /status request.
 _UNCONFIRMED_RECONNECT_TIMEOUT_S = 10.0
@@ -1916,6 +1919,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
         client.on_disconnected = lambda: self._on_control_lost(client)
         client.on_reconnecting = lambda: self._on_control_resuming(client)
         client.on_reconnected = lambda: self._on_control_resumed(client)
+        client.on_media_lost = lambda: self._on_media_lost(client)
+        client.on_media_reattached = lambda: self._on_media_reattached(client)
         self.settings.server_host, self.settings.server_port = client.host, client.port
         # Keep the saved model only once one was chosen; a fresh install
         # takes the server's first entry (Auto when it offers one), as does a
@@ -2229,6 +2234,41 @@ class MainWindow(DesktopFeatures, QMainWindow):
             session=getattr(session, "session_id", None))
         if self.statusBar().currentMessage() == _RESUMING_NOTE:
             self.statusBar().showMessage("Reconnected to the server", 4000)
+
+    def _on_media_lost(self, client) -> None:
+        """A connection that carries this playback's video was lost: the
+        client is replacing it (PROTOCOL §1.3) while the buffer plays."""
+        if client is not self.client or self._closing:
+            return
+        self.client_log.record(
+            "media_lost", position=self._position_s, session=client.session.session_id)
+        self.statusBar().showMessage(_REATTACHING_NOTE)
+
+        def tell() -> None:
+            if client is self.client and client.reattaching and not self._closing:
+                self.video_notice.show_text(_REATTACHING_NOTE, stay=True)
+        asyncio.get_running_loop().call_later(_REATTACHING_NOTICE_S, tell)
+
+    def _on_media_reattached(self, client) -> None:
+        """The video goes on where the viewer is, or was going to."""
+        if client is not self.client or self._closing or client.session is None:
+            return
+        if self._transitioning:
+            # Still opening it (or already leaving it, when nothing is left
+            # to do then): the stream needs this seek, so ask again.
+            asyncio.get_running_loop().call_later(0.25, self._on_media_reattached, client)
+            return
+        self._clear_media_note()
+        target = self._pending_seek_s if self._pending_seek_s is not None else self._position_s
+        self.client_log.record(
+            "media_reattached", position=target, session=client.session.session_id)
+        asyncio.ensure_future(self._seek_to_seconds(target, announce=False, allow_cache=False))
+
+    def _clear_media_note(self) -> None:
+        if self.statusBar().currentMessage() == _REATTACHING_NOTE:
+            self.statusBar().clearMessage()
+        if self.video_notice.text() == _REATTACHING_NOTE:
+            self.video_notice.dismiss()
 
     def _fail_orphaned_session(self, lost) -> None:
         if (lost is not self.client or self._closing

@@ -67,6 +67,16 @@ within 90. The first 15 seconds after opening or seeking do not count, nor does
 a single network interruption, a pause, or a lost connection to the server. The
 cause can be the model or the network.
 
+## When a connection to the server is lost
+
+Playback goes on from what is buffered while the player reconnects by itself, to
+the control connection and to the ones that carry the video. After losing the
+latter the video continues at the position on screen, with the short wait of a
+seek, and a line over the video says so if reconnecting takes more than a
+second. If the video connection stays away for 60 seconds, playback ends with an
+error and the position is kept: opening the video again resumes there. A server
+older than this feature ends playback at once instead, as before.
+
 ## Playback settings and mpv options
 
 The scrollable settings dock separates Streaming, Video timing, Subtitles,
