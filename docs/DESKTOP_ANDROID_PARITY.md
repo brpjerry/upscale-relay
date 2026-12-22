@@ -109,7 +109,8 @@ The following should **not** be counted as desktop omissions:
 | Muxed server audio/subtitles and verified cached fonts | Implemented on both. Desktop negotiates capabilities, honors confirmed fallback, and prepares fonts before player loading. [Desktop startup][d-session-start], [Android current architecture][a-readme]. |
 | Local fallback | Desktop can switch an active uplink session to the original file at its current position, preserving pause intent. C2 describes the narrower gap in availability after failure. [Fallback][d-fallback]. |
 | Fullscreen with auto-hidden controls, system theme adoption, keeping the display awake | Desktop already has fullscreen overlays, palette/theme handling, and Linux idle inhibition. [Fullscreen][d-fullscreen], [theme][d-theme], [idle inhibition][d-idle]. Android's adaptive phone layouts are platform presentation, not evidence these desktop capabilities are absent. |
-| Direct SMB browsing/credential storage, shared-mount mapping, pairing, TLS | These remain deferred in the Android roadmap as well; they are not Android-to-desktop parity gaps. OS-mounted shares already work through desktop file access. [Android remaining work][a-roadmap], [protocol security status](PROTOCOL.md#7-security-status). |
+| Direct SMB browsing/credential storage, shared-mount mapping, TLS | These remain deferred in the Android roadmap as well; they are not Android-to-desktop parity gaps. OS-mounted shares already work through desktop file access. [Android remaining work][a-roadmap], [protocol security status](PROTOCOL.md#7-security-status). |
+| Pairing | Desktop only, for servers that require it (`relay-server --require-pairing`, off by default). [Pairing](PROTOCOL.md#71-pairing). |
 | FFV1 | Desktop supports it. Android deliberately omits it and supports the HEVC tiers. [Android README][a-readme]. |
 
 ## Interpretation and follow-up

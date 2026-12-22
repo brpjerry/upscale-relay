@@ -1569,6 +1569,10 @@ class MpvPlayerView(QOpenGLWidget):
 
     # -- public API -----------------------------------------------------------
 
+    # For a source on a server that requires pairing (PROTOCOL §7.1). Set apart
+    # from the URL, which mpv repeats in messages.
+    source_credential: str | None = None
+
     def start(self, session, downlink_q: asyncio.Queue, time_base: Fraction,
               source_path: str | None = None, avg_rate: Fraction | None = None,
               source_has_audio: bool = True, *, paused: bool = False,
@@ -1715,6 +1719,8 @@ class MpvPlayerView(QOpenGLWidget):
             return
         self._external_attach_started = True
         source = self._source_path
+        headers = ([f"Authorization: Bearer {self.source_credential}"]
+                   if self.source_credential and source.startswith("http://") else [])
         source_has_audio = self._source_has_audio
         chosen_audio = self._chosen_audio_id
         chosen_subtitle = self._chosen_subtitle_id
@@ -1736,6 +1742,7 @@ class MpvPlayerView(QOpenGLWidget):
                     chosen_audio is None if source_has_audio
                     else chosen_subtitle is None and not subtitle_choice_made
                 )
+                self.mpv["http-header-fields"] = headers
                 self.mpv.command(
                     "audio-add" if source_has_audio else "sub-add", source,
                     "select" if select else "auto",
