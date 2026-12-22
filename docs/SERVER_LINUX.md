@@ -115,6 +115,19 @@ sudo firewall-cmd --permanent --add-port=8590-8591/tcp --add-service=mdns
 sudo firewall-cmd --reload
 ```
 
+The server accepts connections on every network interface. To limit it, name
+the addresses of this computer that it may use; the option applies to both
+ports and can be repeated:
+
+```bash
+RELAY_SERVER_ARGS=--listen 192.0.2.10 --listen 127.0.0.1
+```
+
+An address that the computer does not have (yet) makes the server fail to start;
+the unit tries again every 5 seconds. mDNS then announces the named addresses
+only, and nothing at all for `--listen 127.0.0.1` alone. Anyone who can reach
+an address the server listens on can use the server.
+
 `http://<server>:8590/status` reports per-session pipeline fps and per-stage
 timings, as on Windows.
 

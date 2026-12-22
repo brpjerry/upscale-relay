@@ -274,6 +274,23 @@ def test_restart_announces_the_port_now_in_server_env(app, env_file, monkeypatch
         tray.tray.hide()
 
 
+# Bugs caught: 0, False positives: 0
+def test_a_listening_address_is_shown_and_survives_a_save(app, env_file, monkeypatch):
+    env_file.write_text("RELAY_SERVER_ARGS=--listen 192.0.2.7 --listen 127.0.0.1\n")
+    tray, _notes = _tray(FakeService(RUNNING), env_file, monkeypatch)
+    tab = ServerTab(ServiceSettings(env_file))
+    try:
+        asyncio.run(_start(tray))
+        assert "192.0.2.7:8590" in tray._address_action.text()
+        tab.port_spin.setValue(9000)
+        tab.save()
+        assert parse_args_value(env_file.read_text()) == [
+            "--port", "9000", "--listen", "192.0.2.7", "--listen", "127.0.0.1"]
+    finally:
+        tab.deleteLater()
+        tray.tray.hide()
+
+
 # Bugs caught: 1, False positives: 0
 @pytest.mark.parametrize("after", [RETRYING, ServiceState("loaded", "activating", "start-pre")])
 def test_a_start_still_settling_leaves_the_menu_usable(app, env_file, monkeypatch, after):

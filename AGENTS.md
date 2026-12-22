@@ -93,8 +93,8 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   by default; destabilizes seeks), `--no-hwdec`, `--mpv-scripts` (off by
   default; LuaJIT scripts destabilize stream reloads), `--headless`,
   `--settings-scope <name>`, `--input-conf`, `--log-root`, `--no-discovery`.
-- **Server CLI flags:** `--models-dir`, `--port`, `--ep`, `--library`
-  (repeatable), `--resize-algorithm`, `--lossless-hevc-profile`,
+- **Server CLI flags:** `--models-dir`, `--port`, `--listen` (repeatable; both
+  ports), `--ep`, `--library` (repeatable), `--resize-algorithm`, `--lossless-hevc-profile`,
   `--seek-discard-max-s S` (keyframe-accurate escape hatch), `--ffmpeg PATH`
   (default `$RELAY_FFMPEG`, else `ffmpeg` on PATH; probes Vulkan `libplacebo`
   at startup before advertising `capabilities.display_mapping`),

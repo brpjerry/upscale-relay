@@ -8,8 +8,10 @@ line instead of failing server startup.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import socket
+from collections.abc import Iterable
 
 log = logging.getLogger("relay.mdns")
 
@@ -36,10 +38,22 @@ def primary_ipv4() -> str | None:
         return None
 
 
+def advertised_ipv4(listen: Iterable[str]) -> list[str]:
+    """The IPv4 addresses to announce for a server that listens at ``listen``
+    (nothing: every interface); empty when no other computer can use one."""
+    addresses = [ipaddress.ip_address(address) for address in listen]
+    if not addresses or any(address.is_unspecified for address in addresses):
+        primary = primary_ipv4()
+        return [primary] if primary is not None else []
+    return [str(a) for a in addresses if a.version == 4 and not a.is_loopback]
+
+
 class MdnsAdvertiser:
     """Registers/unregisters the service; safe to start when zeroconf is absent."""
 
-    def __init__(self, port: int, media_port: int, server_name: str, protocol_version: int):
+    def __init__(self, port: int, media_port: int, server_name: str, protocol_version: int,
+                 listen: Iterable[str] = ()):
+        self.listen = tuple(listen)
         self.port = port
         self.media_port = media_port
         self.server_name = server_name
@@ -54,15 +68,15 @@ class MdnsAdvertiser:
         except ImportError:
             log.info("mDNS advertisement disabled: the 'zeroconf' package is not installed")
             return
-        address = primary_ipv4()
-        if address is None:
+        addresses = advertised_ipv4(self.listen)
+        if not addresses:
             log.info("mDNS advertisement disabled: no routable IPv4 address found")
             return
         hostname = socket.gethostname().split(".")[0] or "relay"
         info = AsyncServiceInfo(
             SERVICE_TYPE,
             f"{self.server_name} on {hostname}.{SERVICE_TYPE}",
-            addresses=[socket.inet_aton(address)],
+            addresses=[socket.inet_aton(address) for address in addresses],
             port=self.port,
             properties=txt_properties(self.protocol_version, self.media_port, self.server_name),
             server=f"{hostname}.local.",
@@ -85,7 +99,7 @@ class MdnsAdvertiser:
             await self.stop()
             raise
         self._info = info
-        log.info("mDNS: advertising %s at %s:%d", SERVICE_TYPE, address, self.port)
+        log.info("mDNS: advertising %s at %s, port %d", SERVICE_TYPE, ", ".join(addresses), self.port)
 
     async def stop(self) -> None:
         zc, info = self._zeroconf, self._info

@@ -67,6 +67,18 @@ def tracking_zeroconf(monkeypatch):
     return Tracking
 
 
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("listen,expected", [
+    ((), ["192.0.2.10"]),
+    (("0.0.0.0",), ["192.0.2.10"]),
+    (("198.51.100.7", "127.0.0.1", "2001:db8::1", "203.0.113.5"), ["198.51.100.7", "203.0.113.5"]),
+    (("127.0.0.1", "::1"), []),
+])
+def test_only_addresses_the_server_listens_on_are_announced(monkeypatch, listen, expected):
+    monkeypatch.setattr(mdns, "primary_ipv4", lambda: "192.0.2.10")
+    assert mdns.advertised_ipv4(listen) == expected
+
+
 def _advertiser():
     return mdns.MdnsAdvertiser(8590, 8591, "upscale-relay", 1)
 
