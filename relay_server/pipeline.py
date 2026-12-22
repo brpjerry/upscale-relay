@@ -103,6 +103,20 @@ HIGH_BIT_DEPTH_MODES = ("hdr", "all")
 # packet (finish thread). Entries leave within a reorder window; the bound
 # only matters for streams whose frames never come out (corrupt input).
 _PENDING_HDR_LIMIT = 256
+# What a software decoder raises for a damaged packet: invalid data nearly
+# always, the others now and then (damaged HEVC and VP9 packets gave them).
+_DAMAGED_PACKET_ERRORS = (
+    av.error.InvalidDataError,
+    av.error.PatchWelcomeError,
+    av.error.ArgumentError,
+    av.error.BlockingIOError,
+)
+# Packets refused with no frame decoded in between before the source counts as
+# undecodable. One damaged keyframe can spoil everything up to the next one, so
+# this is longer than a keyframe interval (~40 s at 24 fps). A refused packet
+# costs next to nothing, so an undecodable source still gets there quickly.
+MAX_REFUSED_PACKETS = 1000
+_DROP_LOG_INTERVAL_S = 10.0
 
 
 def _remember(pending: dict, pts: int, value) -> None:
@@ -123,6 +137,10 @@ def output_bit_depth(request: str | None, color: VideoColor | None) -> int:
     if request == "all" or (color is not None and color.is_hdr):
         return 10
     return 8
+
+
+class SourceDecodeError(RuntimeError):
+    """The source video cannot be decoded; the message is for the user."""
 
 
 class PipelineCloseError(RuntimeError):
@@ -378,6 +396,7 @@ class AutoPreset:
 class PipelineStats:
     frames_in: int = 0
     frames_out: int = 0
+    packets_dropped: int = 0  # damaged source packets the decoder refused
     last_pts_out: int = NO_TS
     fps: float = 0.0
     paused_for_backpressure: bool = False
@@ -697,8 +716,14 @@ class Pipeline:
             self._crop_reformatter = av.video.reformatter.VideoReformatter()  # finish thread
             self._finish_rgb_frame: av.VideoFrame | None = None  # finish thread scratch RGB frame
             self._in_reformatter = av.video.reformatter.VideoReformatter()  # decode thread (_put_decoded)
+            self._hw_decode_failed = False
+            self._decoder_is_hw = False
             # A mapped epoch decodes in its mapper (_ensure_mapper).
             self._decoder = None if self._mapped_epoch else self._open_decoder()
+            # Damaged source packets (decode thread).
+            self._refused_in_a_row = 0
+            self._source_decoded = False  # any frame yet, in any epoch
+            self._next_drop_log = 0.0
             self._epoch = 0  # decode-stage epoch (authoritative for stale drops)
             self._discard_until: int | None = None
             # Post-seek accuracy knob (docs/SEEK_LATENCY_PLAN.md step 2). None keeps
@@ -786,7 +811,8 @@ class Pipeline:
         # is ~6 ms/frame and was never the pipeline bottleneck.
         import os
 
-        if os.environ.get("RELAY_NVDEC") and not getattr(self, "_hw_decode_failed", False):
+        self._decoder_is_hw = False
+        if os.environ.get("RELAY_NVDEC") and not self._hw_decode_failed:
             try:
                 from av.codec.hwaccel import HWAccel
 
@@ -795,6 +821,7 @@ class Pipeline:
                     hwaccel=HWAccel(device_type="cuda", allow_software_fallback=False),
                 )
                 self._describe_source(ctx)
+                self._decoder_is_hw = True
                 return ctx
             except Exception:
                 self._hw_decode_failed = True
@@ -1235,7 +1262,9 @@ class Pipeline:
                     log.exception("pipeline stage %s failed", fn.__name__)
                     if fn.__name__ == "_finish_work" and "avcodec_open2" in str(err):
                         self._log_encoder_open_failure()
-                    self.on_error(f"pipeline: {err!r}")
+                    self.on_error(
+                        str(err) if isinstance(err, SourceDecodeError) else f"pipeline: {err!r}"
+                    )
             finally:
                 if downstream is not None:
                     try:
@@ -1321,6 +1350,7 @@ class Pipeline:
                 self._discard_until = item.target_pts
                 self._seek_trace = item.trace
                 self._seek_keyframe_seen = False
+                self._refused_in_a_row = 0
                 if item.trace is not None:
                     item.trace.flush_seen_ms = (
                         time.perf_counter() - item.trace.requested_at
@@ -1352,8 +1382,10 @@ class Pipeline:
                             self._mapper_proc.finish()  # its frames are all out
                         self._release_mapper()
                 else:
-                    for frame in self._decoder.decode(None):
+                    for frame in self._decode(None):
                         self._put_decoded(frame, pkt.epoch)
+                    if self._refused_in_a_row and not self._source_decoded:
+                        raise self._undecodable()
                     self._decoder = self._open_decoder()  # spent after drain
                 self._safe_put(self._q_dec, _Eos(epoch=pkt.epoch))
                 continue
@@ -1408,16 +1440,7 @@ class Pipeline:
             av_pkt.dts = pkt.dts if pkt.dts != NO_TS else None
             av_pkt.time_base = self.video.time_base
             self.stats.frames_in += 1
-            try:
-                frames = self._decoder.decode(av_pkt)
-            except Exception:
-                if getattr(self, "_hw_decode_failed", False):
-                    raise
-                # NVDEC opened but failed at runtime: retry in software.
-                self._hw_decode_failed = True
-                log.info("NVDEC decode failed at runtime; falling back to software")
-                self._decoder = self._open_decoder()
-                frames = self._decoder.decode(av_pkt)
+            frames = self._decode(av_pkt)
             decode_ms = (time.perf_counter() - t0) * 1000
             self.stats.add_stage_time("decode", decode_ms)
             trace = self._seek_trace
@@ -1428,6 +1451,55 @@ class Pipeline:
                 trace.discard_decode_ms += decode_ms
             for frame in frames:
                 self._put_decoded(frame, pkt.epoch)
+
+    def _decode(self, av_pkt: av.Packet | None) -> list[av.VideoFrame]:
+        """Frames completed by a packet, or by the end of the stream (None).
+
+        A packet the software decoder refuses as damaged is dropped and the
+        decoder kept: it goes on from the next packet, whose frames keep their
+        timestamps. Only a source that stays undecodable ends the session.
+        """
+        try:
+            frames = self._decoder.decode(av_pkt)
+        except Exception as err:
+            if self._decoder_is_hw:
+                # NVDEC opened but failed at runtime: retry in software.
+                self._hw_decode_failed = True
+                log.info("NVDEC decode failed at runtime; falling back to software")
+                self._decoder = self._open_decoder()
+                return self._decode(av_pkt)
+            if not isinstance(err, _DAMAGED_PACKET_ERRORS):
+                raise
+            self._drop_damaged(av_pkt, err)
+            return []
+        if frames:
+            self._refused_in_a_row = 0
+            self._source_decoded = True
+        return frames
+
+    def _drop_damaged(self, av_pkt: av.Packet | None, err: Exception) -> None:
+        self.stats.packets_dropped += 1
+        self._refused_in_a_row += 1
+        pts = av_pkt.pts if av_pkt is not None else None
+        if pts is not None:
+            self._pending_dynamic.pop(pts, None)
+        now = time.monotonic()
+        if now >= self._next_drop_log:
+            self._next_drop_log = now + _DROP_LOG_INTERVAL_S
+            log.warning(
+                "dropped a damaged %s packet at %s (%d so far): %s",
+                self.video.codec,
+                f"{float(pts * self.video.time_base):.3f} s" if pts is not None else "an unknown time",
+                self.stats.packets_dropped, err,
+            )
+        if self._refused_in_a_row >= MAX_REFUSED_PACKETS:
+            raise self._undecodable() from err
+
+    def _undecodable(self) -> SourceDecodeError:
+        return SourceDecodeError(
+            f"the source video cannot be decoded: the {self.video.codec} decoder "
+            f"refused {self._refused_in_a_row} packets in a row"
+        )
 
     _HW_PIX_FMTS = {"cuda", "d3d11", "d3d11va_vld", "vaapi", "qsv"}
 

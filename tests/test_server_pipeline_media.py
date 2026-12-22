@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
+import queue
 import threading
 import time
 from fractions import Fraction
+from types import SimpleNamespace
 
 import av
 import numpy as np
@@ -20,6 +23,7 @@ import pytest
 from relay_media import VideoTrack
 from relay_protocol import FLAG_EOS, MediaPacket
 from relay_server.pipeline import Pipeline, VideoConfig
+from relay_server.session import Session
 
 
 def _config(video: dict) -> VideoConfig:
@@ -36,6 +40,18 @@ def _config(video: dict) -> VideoConfig:
 
 def run_passthrough(source, display, tier="lossless-ffv1", **pipeline_kwargs) -> bytes:
     """Relay one epoch of ``source`` and return the downlink container bytes."""
+    downlink, errors, _pipeline = relay_epoch(source, display, tier, **pipeline_kwargs)
+    assert errors == []
+    return downlink
+
+
+def relay_epoch(
+    source, display, tier="lossless-ffv1", *, payload=lambda index, data: data, eos=True,
+    **pipeline_kwargs,
+) -> tuple[bytes, list[str], Pipeline]:
+    """Relay one epoch until its EOS or a fatal error: the downlink bytes, the
+    errors reported to the client and the closed pipeline. ``payload`` may
+    replace a source packet's bytes; without ``eos`` the source never ends."""
     track = VideoTrack(str(source))
     emitted: list[MediaPacket] = []
     errors: list[str] = []
@@ -55,15 +71,17 @@ def run_passthrough(source, display, tier="lossless-ffv1", **pipeline_kwargs) ->
         emit, on_error, ep="cpu", **pipeline_kwargs,
     )
     try:
-        for info in track.packets():
-            pipeline.feed(track.media_packet(info, 0))
-        pipeline.feed(MediaPacket(payload=b"", flags=FLAG_EOS, epoch=0))
+        for index, info in enumerate(track.packets()):
+            packet = track.media_packet(info, 0)
+            packet.payload = payload(index, bytes(packet.payload))
+            pipeline.feed(packet)
+        if eos:
+            pipeline.feed(MediaPacket(payload=b"", flags=FLAG_EOS, epoch=0))
         assert done.wait(30), "pipeline produced no EOS"
     finally:
         pipeline.close()
         track.close()
-    assert errors == []
-    return b"".join(packet.payload for packet in emitted)
+    return b"".join(packet.payload for packet in emitted), errors, pipeline
 
 
 def test_ffv1_source_decodes_with_container_dimensions(tmp_path):
@@ -129,6 +147,98 @@ def test_variable_frame_rate_timestamps_survive_the_relay(tmp_path):
     downlink = run_passthrough(source, (32, 32))
 
     assert _video_pts_seconds(io.BytesIO(downlink)) == expected
+
+
+_GOP = 24
+
+
+def _write_gop_clip(path, encoder: str, frames: int = 3 * _GOP) -> list[float]:
+    """A clip with B-frames and a keyframe every ``_GOP`` frames; its frame times."""
+    options = {"bf": "2"}
+    if encoder == "libx265":
+        options = {"x265-params": f"bframes=2:keyint={_GOP}:min-keyint={_GOP}:scenecut=0:log-level=none"}
+    picture = np.random.default_rng(1).integers(0, 255, (64 + frames, 64, 3), np.uint8)
+    with av.open(str(path), "w") as output:
+        stream = output.add_stream(encoder, rate=24, options=options)
+        stream.width = stream.height = 64
+        stream.pix_fmt = "yuv420p"
+        stream.codec_context.gop_size = _GOP
+        for index in range(frames):
+            frame = av.VideoFrame.from_ndarray(picture[index:index + 64].copy(), format="rgb24")
+            frame.pts, frame.time_base = index, Fraction(1, 24)
+            output.mux(stream.encode(frame))
+        output.mux(stream.encode(None))
+    times = _video_pts_seconds(str(path))
+    assert len(times) == frames
+    return times
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("encoder", ["libx264", "libx265"])
+def test_one_damaged_source_packet_costs_only_nearby_frames(tmp_path, caplog, encoder):
+    source = tmp_path / "damaged.mkv"
+    expected = _write_gop_clip(source, encoder)
+    damaged = _GOP + 6  # inside the middle GOP
+
+    with caplog.at_level(logging.INFO, logger="relay.pipeline"):
+        downlink, errors, pipeline = relay_epoch(
+            source, (64, 64),
+            payload=lambda index, data: bytes(len(data)) if index == damaged else data,
+        )
+
+    assert errors == []
+    actual = _video_pts_seconds(io.BytesIO(downlink))
+    assert set(actual) < set(expected)  # some frames lost, none retimed
+    # The GOPs on either side are complete.
+    assert set(expected[:_GOP] + expected[2 * _GOP:]) <= set(actual)
+    status = Session._pipeline_status(SimpleNamespace(down_q=queue.Queue()), pipeline)
+    assert status["packets_dropped"] == 1  # GET /status
+    assert "dropped a damaged" in caplog.text
+    assert "NVDEC" not in caplog.text
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("ends", [True, False])
+def test_source_with_only_damaged_packets_fails_with_a_clear_error(tmp_path, monkeypatch, ends):
+    # A short source is refused at its end, a long one after a run of packets.
+    source = tmp_path / "undecodable.mkv"
+    packets = len(_write_gop_clip(source, "libx264"))
+    if not ends:
+        monkeypatch.setattr("relay_server.pipeline.MAX_REFUSED_PACKETS", packets)
+
+    _downlink, errors, pipeline = relay_epoch(
+        source, (64, 64), payload=lambda _index, data: bytes(len(data)), eos=ends,
+    )
+
+    assert len(errors) == 1
+    assert "the source video cannot be decoded" in errors[0] and "h264" in errors[0]
+    assert pipeline.stats.packets_dropped == packets
+
+
+# Bugs caught: 0, False positives: 0
+def test_nvdec_failure_retries_the_packet_in_software(tmp_path, monkeypatch, caplog):
+    source = tmp_path / "source.mkv"
+    expected = _write_gop_clip(source, "libx264", frames=_GOP)
+    open_software = Pipeline._open_decoder
+
+    class FailingNvdec:
+        def decode(self, _packet):
+            raise av.error.ExternalError(-542398533, "NVDEC went away")
+
+    def open_decoder(self):
+        if self._hw_decode_failed:
+            return open_software(self)
+        self._decoder_is_hw = True
+        return FailingNvdec()
+
+    monkeypatch.setattr(Pipeline, "_open_decoder", open_decoder)
+    with caplog.at_level(logging.INFO, logger="relay.pipeline"):
+        downlink, errors, pipeline = relay_epoch(source, (64, 64))
+
+    assert errors == []
+    assert _video_pts_seconds(io.BytesIO(downlink)) == expected
+    assert pipeline.stats.packets_dropped == 0
+    assert "NVDEC decode failed" in caplog.text
 
 
 def test_variable_frame_rate_timestamps_survive_offline_encoding(tmp_path):

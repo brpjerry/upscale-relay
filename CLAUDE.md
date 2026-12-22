@@ -78,8 +78,9 @@ models in `~/.local/share/upscale-relay/models`), or from a checkout
 managed runtime from `relay-server --install-nvidia-runtime`; Windows uses
 `.venv-cuda`). `http://<server>:8590/status` returns per-session pipeline fps,
 `stage_ms` (`decode`, `rgb`, `infer`, `fit`, `encode`), `active_stages`,
-`model_skipped_by_bounds`, and `pipeline.last_seek` — first stop for any
-performance or seek-latency question.
+`model_skipped_by_bounds`, `packets_dropped` (damaged source packets the
+decoder refused and the session skipped), and `pipeline.last_seek` — first stop
+for any performance or seek-latency question.
 
 Windows release binaries stay small and bootstrap pinned NVIDIA wheels into
 `%LOCALAPPDATA%` on first launch (`relay_server/runtime_bootstrap.py`). CI must
