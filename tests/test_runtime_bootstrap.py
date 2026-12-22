@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -338,3 +339,97 @@ def test_missing_system_libraries_names_the_arch_package(monkeypatch):
     assert runtime.missing_system_libraries() == ["libcudnn.so.9 (package cudnn)"]
     monkeypatch.setattr(runtime, "_LINUX", False)
     assert runtime.missing_system_libraries() == []
+
+
+def _finished_runtime(base: Path, name: str, stack_id: str | None = None) -> Path:
+    folder = base / name
+    (folder / "onnxruntime" / "capi").mkdir(parents=True)
+    (folder / "onnxruntime" / "capi" / "library.bin").write_bytes(b"\0" * 1_000_000)
+    (folder / ".runtime-ready.json").write_text(
+        json.dumps({"stack_id": stack_id or name}), encoding="utf-8",
+    )
+    return folder
+
+
+# Bugs caught: 0, False positives: 0
+def test_an_upgrade_leaves_only_the_new_runtime_and_foreign_folders(monkeypatch, tmp_path, capsys):
+    base = tmp_path / "runtimes"
+    target = _use_temp_runtime(monkeypatch, base)
+    old = _finished_runtime(base, "ort1.28.0-py313-v1")
+    # A removal cut short: only the marker is sure to be left.
+    interrupted = _finished_runtime(base, ".ort1.27.0-py313-v1.removing", "ort1.27.0-py313-v1")
+    kept = [
+        _finished_runtime(base, "my-backup", "ort1.28.0-py313-v1"),  # renamed or copied by hand
+        base / "no-marker",
+        base / ".ort1.28.0-py313-v1.installing-1",  # another program version, still at it
+        base / "notes.txt",
+        base / "linked",
+    ]
+    (base / "no-marker").mkdir()
+    (base / ".ort1.28.0-py313-v1.installing-1").mkdir()
+    (base / "notes.txt").touch()
+    elsewhere = _finished_runtime(tmp_path, "linked")
+    try:
+        (base / "linked").symlink_to(elsewhere, target_is_directory=True)
+    except OSError:  # Windows without the privilege
+        kept.pop()
+    monkeypatch.setattr(runtime, "missing_system_libraries", lambda: [])
+    monkeypatch.setattr(runtime, "_run_pip", lambda staging: 0)
+    monkeypatch.setattr(runtime, "_run_validation_process", lambda staging: 0)
+
+    assert runtime.install_runtime() == 0
+
+    assert runtime.runtime_ready(target)
+    assert not old.exists() and not interrupted.exists()
+    assert all(path.exists() for path in kept)
+    assert (elsewhere / "onnxruntime" / "capi" / "library.bin").is_file()
+    assert {path.name for path in base.iterdir()} - {".nvidia-runtime-install.lock"} == {
+        target.name, *(path.name for path in kept),
+    }
+    output = capsys.readouterr().out
+    assert f"{old} (0.0 GB freed)" in output and str(interrupted) in output
+
+
+_RUNTIME_USER = """
+import mmap, sys
+from pathlib import Path
+from relay_server import runtime_bootstrap as runtime
+how, folder = sys.argv[1], Path(sys.argv[2])
+if how == "activated":  # a server without a model session yet
+    runtime.RUNTIME_STACK_ID = folder.name
+    assert runtime.activate_runtime(folder)
+else:  # a library loaded by a release that did not mark its runtime in use
+    with open(folder / "onnxruntime" / "capi" / "library.bin", "rb") as library:
+        mapped = mmap.mmap(library.fileno(), 0, access=mmap.ACCESS_READ)
+print("ready", flush=True)
+sys.stdin.read()
+"""
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("how", [
+    "activated",
+    pytest.param("loaded", marks=pytest.mark.skipif(
+        not sys.platform.startswith("linux"), reason="reads /proc",
+    )),
+])
+def test_a_runtime_in_use_is_kept_until_its_user_ends(monkeypatch, tmp_path, how):
+    _ready_runtime(monkeypatch, tmp_path)
+    old = _finished_runtime(tmp_path, "ort1.28.0-py313-v1")
+    reports = []
+    user = subprocess.Popen(
+        [sys.executable, "-c", _RUNTIME_USER, how, str(old)],
+        cwd=Path(__file__).parents[1], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert user.stdout.readline() == "ready\n"
+        runtime.remove_old_runtimes(reports.append)
+        assert (old / "onnxruntime" / "capi" / "library.bin").is_file()
+        assert runtime._marker_stack_id(old) == old.name
+        assert len(reports) == 1 and "a running program uses it" in reports[0]
+    finally:
+        user.communicate(timeout=30)
+
+    runtime.remove_old_runtimes(reports.append)
+    assert not old.exists()
+    assert "Removed" in reports[1]

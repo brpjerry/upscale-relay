@@ -130,6 +130,38 @@ def test_sigterm_stops_the_server_cleanly(tmp_path):
 
 
 # Bugs caught: 0, False positives: 0
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux startup path")
+def test_server_start_removes_the_runtime_its_predecessor_was_using(tmp_path):
+    # The install command usually runs beside a live server, whose runtime it
+    # keeps; the server that replaces it cleans up.
+    from relay_server import runtime_bootstrap as runtime
+
+    for name in (runtime.RUNTIME_STACK_ID, "ort1.28.0-old"):
+        (tmp_path / "runtimes" / name).mkdir(parents=True)
+        (tmp_path / "runtimes" / name / ".runtime-ready.json").write_text(
+            json.dumps({"stack_id": name}), encoding="utf-8",
+        )
+    (tmp_path / "models").mkdir()
+    server = subprocess.Popen(
+        [sys.executable, "-m", "relay_server.server", "--models-dir", str(tmp_path / "models"),
+         "--port", str(free_port_pair()), "--no-mdns", "--no-display-mapping"],
+        cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        env=dict(os.environ, UPSCALE_RELAY_LOCK_DIR=str(tmp_path / "state"),
+                 UPSCALE_RELAY_RUNTIME_DIR=str(tmp_path / "runtimes")),
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while (tmp_path / "runtimes" / "ort1.28.0-old").exists():
+            assert server.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+    finally:
+        server.terminate()
+        output, _ = server.communicate(timeout=30)
+    assert (tmp_path / "runtimes" / runtime.RUNTIME_STACK_ID).is_dir()
+    assert "Removed the old NVIDIA runtime" in output
+
+
+# Bugs caught: 0, False positives: 0
 def test_model_sessions_cache_engines_beside_the_model(tmp_path, monkeypatch):
     # The cache moved from ./models to the model's folder; nothing else
     # checked that OnnxUpscaler forwards it.
