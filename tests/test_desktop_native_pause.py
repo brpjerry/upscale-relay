@@ -25,6 +25,7 @@ from ports import free_port_pair
 from qt_helpers import playback_loop, run_slot
 
 
+# Bugs caught: 1, False positives: 0
 def test_input_conf_pause_survives_seek_restart_and_fallback(tmp_path, monkeypatch):
     source_path = tmp_path / "a.mkv"
     make_sample(str(source_path), frames=600, width=64, height=64, fps=10)

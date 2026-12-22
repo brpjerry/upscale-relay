@@ -820,12 +820,19 @@ class MpvPlayerView(QOpenGLWidget):
         # the next epoch release, restart or fallback undoes it. The player's
         # own pauses never get here: the load-time hold and the pause value
         # mpv restores when a file stops arrive while the epoch is held or
-        # retired, and our own writes set _caller_paused first. Reading the
-        # latest observation skips a value superseded before this ran.
+        # retired, and our own writes set _caller_paused first.
         paused = self._mpv_paused
         if (not self._epoch_released or self._reloading
                 or paused == self._caller_paused):
             return
+        # The report can be older than our last write (a busy machine, a quick
+        # double toggle). Only then or after a binding do we get here, so ask
+        # mpv itself: our writes are synchronous, so it holds the newest value.
+        try:
+            if bool(self.mpv.pause) != paused:
+                return
+        except Exception:
+            return  # the core is shutting down
         self._caller_paused = paused
         self.paused_changed.emit(paused)
 

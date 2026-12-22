@@ -113,8 +113,8 @@ def test_settings_sheet_overlays_without_growing_the_window(window):
     QApplication.instance().processEvents()
     minimum = window.minimumSizeHint().width()
     window.playback_settings_toggle.setChecked(True)
-    assert wait_until(window.playback_settings.isVisible)  # the sheet slides in
-    QTest.qWait(500)
+    # The sheet slides in from the right.
+    assert wait_until(lambda: window.playback_settings.geometry() == window._settings_geometry())
     assert window.minimumSizeHint().width() == minimum
     sheet = window.playback_settings.geometry()
     assert sheet.right() == window._root.width() - 1

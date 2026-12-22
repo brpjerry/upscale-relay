@@ -2,6 +2,7 @@
 
 import os
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -383,6 +384,69 @@ def test_periodic_stats_read_observed_properties_not_native_ones(tmp_path, local
         assert len(positions) >= ticks + 2
         assert positions[-1] > positions[ticks - 1]  # live values, not a stale cache
         assert reads == []
+
+    with playback_loop(QApplication.instance()) as loop:
+        loop.run_until_complete(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("paused_by", ["toggle", "load hold"])
+def test_a_late_pause_report_does_not_undo_a_newer_command(tmp_path, local_player, paused_by):
+    """mpv reports a pause change on its event thread. On a busy machine the
+    report of a pause is handled after the player already resumed mpv."""
+    from qt_helpers import playback_loop
+    from upscale_cli.sample import make_sample
+
+    path = tmp_path / "toggle.mkv"
+    make_sample(str(path), frames=240, width=64, height=64, fps=24)
+    player = local_player
+    changes = []
+    player.paused_changed.connect(changes.append)
+    reported, resume_reports = threading.Event(), threading.Event()
+
+    async def wait_until(predicate):
+        async with asyncio.timeout(5):
+            while not predicate():
+                await asyncio.sleep(0.025)
+
+    async def scenario():
+        await player.play_local(str(path))
+        await wait_until(lambda: player._mpv_paused is False)
+
+        def hold_after_pause_report(_name, value):
+            if value and not reported.is_set():
+                reported.set()
+                resume_reports.wait(5)
+
+        # Runs after the player's own observer, on the same mpv thread.
+        player.mpv.observe_property("pause", hold_after_pause_report)
+        try:
+            if paused_by == "toggle":
+                player.set_paused(True)
+            else:
+                player._epoch_released = False
+                player.mpv.pause = True
+            assert reported.wait(5)  # in Qt's queue, which has not run since
+            if paused_by == "toggle":
+                player.set_paused(False)
+            else:
+                player._restart_seen = player._external_ready = player._prebuffer_ready = True
+                player._maybe_release_epoch()
+                assert player._epoch_released
+            await asyncio.sleep(0.1)
+            assert not player._caller_paused and changes == []
+            resume_reports.set()
+            await wait_until(lambda: player._mpv_paused is False)
+            await asyncio.sleep(0.1)
+            assert not player._caller_paused and changes == []
+            # A pause mpv makes itself, as for an input.conf binding, still counts.
+            player.mpv.command("cycle", "pause")
+            await wait_until(lambda: changes)
+            assert player._caller_paused and changes == [True]
+        finally:
+            resume_reports.set()
+            player.stop()
+            await asyncio.sleep(0)
 
     with playback_loop(QApplication.instance()) as loop:
         loop.run_until_complete(scenario())
