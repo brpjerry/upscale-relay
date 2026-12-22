@@ -420,6 +420,9 @@ class RelayServer:
                         # open_session.resume and resume_session are understood
                         # (PROTOCOL §1.2).
                         "session_resume": self.resume_grace_s > 0,
+                        # Media connections of a session opened for a resume
+                        # can be replaced (PROTOCOL §1.3).
+                        "media_reattach": self.resume_grace_s > 0,
                         "library_sort": (
                             list(LIBRARY_SORT_KEYS) if self.library is not None else []
                         ),
@@ -639,17 +642,27 @@ class RelayServer:
                 self._media_handlers.pop(task, None)
 
     async def _run_uplink(self, session: Session, reader: asyncio.StreamReader) -> None:
+        first_epoch = session.media_from_epoch[DIR_UPLINK]
         while session.state != State.CLOSED:
             pkt = await read_packet(reader)
-            if pkt.epoch < session.epoch:
-                continue  # stale, drop before any processing
+            if pkt.epoch < max(session.epoch, first_epoch):
+                # Stale, drop before any processing. On a replacement that
+                # includes the interrupted epoch: its last packet from the old
+                # connection may still be on its way into the pipeline.
+                continue
             if session.pipeline is None:
                 continue
             # Blocking put in executor -> natural TCP backpressure.
             await asyncio.to_thread(session.pipeline.feed, pkt)
 
     async def _run_downlink(self, session: Session, writer: asyncio.StreamWriter) -> None:
-        await session.start_server_source()
+        first_epoch = session.media_from_epoch[DIR_DOWNLINK]
+        if session.epoch < first_epoch:
+            # A replacement: the client's next seek starts its stream, and a
+            # library file's source with it (PROTOCOL §1.3).
+            await session.reach_epoch(first_epoch)
+        else:
+            await session.start_server_source()
         while True:
             pkt = await session.down_q.get()
             if pkt is None or session.state == State.CLOSED:
