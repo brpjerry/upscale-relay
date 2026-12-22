@@ -24,6 +24,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 from contextlib import suppress
 from multiprocessing import shared_memory
 from pathlib import Path
@@ -267,6 +268,9 @@ class SubprocessUpscaler:
 
     FIRST_FRAME_TIMEOUT = 300.0  # cold TensorRT engine build
     FRAME_TIMEOUT = 60.0
+    # What a frame already in the worker gets once a close was asked for. A
+    # healthy worker answers well within it and is then stopped cleanly.
+    CLOSE_GRACE = 2.0
     _accept_provider: Callable[[str | None], None] | None = None
     _max_in = _MAX_IN
     io_bits = 8
@@ -406,6 +410,7 @@ class SubprocessUpscaler:
             command += ["--io-bits", str(self.io_bits)]
         if self._out_slots > 1:
             command += ["--out-slots", str(self._out_slots), "--slot-bytes", str(self._slot_bytes)]
+        self._raise_if_cancelled()
         self._proc = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=sys.stderr,
         )
@@ -430,12 +435,10 @@ class SubprocessUpscaler:
         self._reader.start()
 
         # Wait for READY (includes any TensorRT engine build).
-        try:
-            line = self._reply_q.get(timeout=self.FIRST_FRAME_TIMEOUT)
-        except queue.Empty:
-            line = None
+        line = self._next_reply(self.FIRST_FRAME_TIMEOUT, close_grace=0.0)
         if not line or not line.startswith(b"READY"):
             self._kill()
+            self._raise_if_cancelled()
             raise RuntimeError(f"inference worker failed to start: {line!r}")
         self.active_provider = parse_ready_provider(line)
         if self._accept_provider is not None:
@@ -445,12 +448,30 @@ class SubprocessUpscaler:
                 self._kill()
                 raise
 
+    def _next_reply(self, timeout: float, *, close_grace: float) -> bytes | None:
+        """What the worker sends next, from the persistent reader; None when it
+        died or stayed silent. ``cancel_leases`` cuts the wait to
+        ``close_grace``: a close must not wait out a hung or starting worker."""
+        deadline = time.monotonic() + timeout
+        cancelled = False
+        while True:
+            if not cancelled and self._cancelled.is_set():
+                cancelled = True
+                deadline = min(deadline, time.monotonic() + close_grace)
+            remaining = deadline - time.monotonic()
+            try:
+                return self._reply_q.get(timeout=min(0.1, max(0.0, remaining)))
+            except queue.Empty:
+                if remaining <= 0:
+                    return None
+
+    def _raise_if_cancelled(self) -> None:
+        if self._cancelled.is_set():
+            raise RuntimeError("inference worker closed")
+
     def _read_exact(self, n: int, timeout: float) -> bytes | None:
         """Next framed reply from the persistent reader (n is fixed = header)."""
-        try:
-            reply = self._reply_q.get(timeout=timeout)
-        except queue.Empty:
-            return None
+        reply = self._next_reply(timeout, close_grace=self.CLOSE_GRACE)
         if reply is None or len(reply) < n:
             return None
         return reply
@@ -517,12 +538,15 @@ class SubprocessUpscaler:
             out = self._roundtrip(rgb, timeout, slot=slot, copy=copy)
             if out is None:
                 # Worker died (the contained TRT crash): restart once, retry.
-                print("inference worker died; restarting", file=sys.stderr, flush=True)
+                # Not for a close, which only wants the worker gone.
                 self._kill()
+                self._raise_if_cancelled()
+                print("inference worker died; restarting", file=sys.stderr, flush=True)
                 self._start_worker()
                 out = self._roundtrip(rgb, self.FIRST_FRAME_TIMEOUT, slot=slot, copy=copy)
                 if out is None:
                     self._kill()
+                    self._raise_if_cancelled()
                     raise RuntimeError("inference worker crashed twice on one frame")
             self._first_frame_done = True
             return out
@@ -571,7 +595,9 @@ class SubprocessUpscaler:
         return view, release
 
     def cancel_leases(self) -> None:
-        """Unblock any caller waiting for a free output ring slot during shutdown."""
+        """Unblock the inference caller during shutdown, whether it waits for
+        a free output ring slot, a reply or a starting worker. That caller
+        then stops the worker itself and raises."""
         self._cancelled.set()
 
     def close(self) -> None:

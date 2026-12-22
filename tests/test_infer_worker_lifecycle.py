@@ -62,6 +62,7 @@ def test_delayed_reply_stays_in_its_worker_generation(monkeypatch):
     worker.model_path = "unused"
     worker.ep = "cpu"
     worker._shm_in = worker._shm_out = SimpleNamespace(name="unused")
+    worker._cancelled = threading.Event()
     monkeypatch.setattr(infer_worker.subprocess, "Popen", lambda *a, **kw: SimpleNamespace(stdout=Pipe()))
     worker._start_worker()
     old_queue = worker._reply_q
