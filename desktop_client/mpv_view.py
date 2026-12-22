@@ -30,6 +30,7 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from relay_client_core.buffering import cache_target_ms, cached_forward_seek_possible
 from relay_client_core.client import DisplayTarget
+from relay_protocol import NO_TS
 
 from . import hdr_output
 from .hdr_view import _RESCALE_LIMIT, HdrPresenter, _fit  # noqa: F401 - _fit: tests use it here
@@ -700,6 +701,8 @@ class MpvPlayerView(QOpenGLWidget):
         self._last_audio_output: tuple[int, bool] | None = None
         self._fps = 30.0
         self._fed = 0
+        self._received_pts: int | None = None  # the newest video timestamp received
+        self._time_base = Fraction(1, 1000)
         self._pending_start: float | None = None  # seek target for next reload
         self._epoch_base = 0  # frames fed before the current epoch's stream
         self._tracks_reported = False
@@ -1595,6 +1598,7 @@ class MpvPlayerView(QOpenGLWidget):
         self._cached_tracks = []
         self._relay_eos_epoch = None
         self._transport_failed = False
+        self._time_base = time_base
         self._task = asyncio.create_task(self._consume(downlink_q))
         self._stats_task = asyncio.create_task(self._stats_loop())
 
@@ -1616,6 +1620,7 @@ class MpvPlayerView(QOpenGLWidget):
         self._load_generation += 1
         self._cancel_cached_seek()
         self._fed = 0
+        self._received_pts = None
         # A seek is a new Matroska file. Enumerate its tracks and remap cached
         # descriptors before releasing the epoch; numeric IDs can change.
         self._tracks_reported = False
@@ -1668,6 +1673,7 @@ class MpvPlayerView(QOpenGLWidget):
         self._reload_settle_until = time.monotonic() + 0.15
         self._relay_eos_epoch = None
         self._fed = 0
+        self._received_pts = None
         self._restart_seen = False
         self._external_ready = False
         self._prebuffer_ready = False
@@ -2144,6 +2150,8 @@ class MpvPlayerView(QOpenGLWidget):
                     if trace:
                         print("[trace] reload done", flush=True, file=_sys.stderr)
                 first = False
+                if pkt.pts != NO_TS and (self._received_pts is None or pkt.pts > self._received_pts):
+                    self._received_pts = pkt.pts
                 if pkt.payload and self._buffer is not None:
                     self._buffer.feed(pkt.payload)
                     self._fed += 1
@@ -2246,6 +2254,12 @@ class MpvPlayerView(QOpenGLWidget):
             self.telemetry_changed.emit(PlaybackTelemetry(
                 float(pos) if pos is not None else None, _prop("duration"), buffered_ms,
                 receive_stats["mbps"], drop or 0, avsync or 0.0, stable,
+                received_s=(
+                    float(self._received_pts * self._time_base)
+                    if self._received_pts is not None and self._relay_eos_epoch is None
+                    and not self._local_playback else None
+                ),
+                starved=buffering,
             ))
             if buffering != was_buffering:
                 was_buffering = buffering

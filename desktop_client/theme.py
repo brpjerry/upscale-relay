@@ -367,6 +367,8 @@ QWidget {{ font-size: 13px; }}
 QToolTip {{ background: {t.pressed}; color: {t.text}; border: 0; padding: 5px 8px; font-size: 12px; }}
 #sidebar {{ background: {t.surface}; }}
 #trackPanel, #infoPanel {{ background: {t.raised}; border: 1px solid {t.line}; border-radius: {RADIUS}px; }}
+#videoNotice {{ background: rgba(12, 13, 16, 215); color: {SCRIM_TEXT}; border-radius: {RADIUS}px;
+    padding: 10px 16px; font-size: 13px; }}
 #sidebarFooter {{ border-top: 1px solid {t.line}; }}
 QLabel#wordmark {{ font-size: 16px; font-weight: 600; }}
 QLabel#heading {{ font-size: 17px; font-weight: 600; }}

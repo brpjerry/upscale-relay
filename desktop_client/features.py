@@ -308,9 +308,30 @@ class DesktopFeatures:
             self._update_loading()
         if self._duration_s is None and sample.duration:
             self._duration_s = sample.duration
+        self._watch_keep_up(sample)
         if time.monotonic() - self._last_log_sample >= 10:
             self._last_log_sample = time.monotonic()
             self.client_log.record("telemetry", **asdict(sample))
+
+    def _watch_keep_up(self, sample):
+        """Say it once per video when the stream does not keep up with playback."""
+        if (not sample.stable or self._paused or self._transitioning
+                or self._session_source not in ("uplink", "server_file")
+                or not getattr(self.client, "connected", True)):
+            self._keep_up.pause()
+            return
+        if (not self._keep_up.sample(time.monotonic(), sample.received_s, sample.starved)
+                or self._history_key in self._keep_up_told):
+            return
+        self._keep_up_told.add(self._history_key)
+        session = getattr(self.client, "session", None)
+        model = getattr(session, "model", None) or self.settings.model
+        self.client_log.record("not_keeping_up", model=model, quality=self.settings.quality_tier)
+        upscales = model != "passthrough" and not getattr(session, "model_skipped_by_bounds", False)
+        self.video_notice.show_text(
+            "Video arrives slower than it plays. "
+            + ("A smaller model or a lower stream quality may help." if upscales
+               else "A lower stream quality may help."))
 
     def _key_for(self, source, path):
         host = self.client.host if self.client else self.settings.server_host

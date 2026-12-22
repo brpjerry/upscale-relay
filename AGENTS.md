@@ -317,8 +317,9 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
 - **Benchmarking & repro:** Reproduce any playback bug on `passthrough` first
   (GPU or Wi-Fi starvation mimics client frame-drop bugs; tells are `/status`
   `sessions[].pipeline.fps` below source rate and mpv `cache` draining toward
-  zero; note the desktop client has no "server is not keeping up" banner yet —
-  that is Android-only). TRT engine caches live in `<models-dir>/.trt_cache`.
+  zero; the desktop client says so once per video, `not_keeping_up` in its log,
+  `desktop_client/keep_up.py`). TRT engine caches live in
+  `<models-dir>/.trt_cache`.
 
 ## Known Limitations
 

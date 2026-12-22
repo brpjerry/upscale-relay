@@ -27,6 +27,11 @@ class PlaybackTelemetry:
     dropped: int
     drift: float
     stable: bool
+    # Relay streams, for KeepUpMonitor: the timestamp the received video
+    # reaches (None: nothing received yet, or all of it), and whether playback
+    # waits for the buffer.
+    received_s: float | None = None
+    starved: bool = False
 
 
 def track_descriptor(track: dict, tracks: list[dict] | None = None) -> dict:
