@@ -343,8 +343,8 @@ def test_browser_restores_expansion_selection_and_name_sort_fallback(window):
         window.server_tree.expand(folder.index())
         window.server_tree.setCurrentIndex(folder.child(0).index())
         window.browser_panel.setCurrentWidget(window.server_browser_panel)
-        window.settings.browser_sort = "mtime"
-        await run_slot(window.on_refresh_server_library)
+        window.sort_combo.setCurrentIndex(window.sort_combo.findData("mtime"))
+        await run_slot(window.on_sort_changed, window.sort_combo.currentIndex())
         restored = window.server_model.item(0)
         assert window.server_tree.isExpanded(restored.index())
         assert window.server_tree.currentIndex().data(Qt.UserRole) == "Shows/Episode.mkv"
