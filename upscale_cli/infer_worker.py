@@ -509,6 +509,9 @@ class SubprocessUpscaler:
 
     def _roundtrip(self, rgb: np.ndarray, timeout: float, *,
                    slot: int = 0, copy: bool = True) -> np.ndarray | None:
+        # Once a close was asked for, an idle worker is left for close() to
+        # stop cleanly; another frame would only have to be waited out.
+        self._raise_if_cancelled()
         h, w = rgb.shape[:2]
         dst = np.ndarray((h, w, 3), dtype=self._sample, buffer=self._shm_in.buf)
         np.copyto(dst, rgb)  # handles non-contiguous input, no bytes object
@@ -597,7 +600,8 @@ class SubprocessUpscaler:
     def cancel_leases(self) -> None:
         """Unblock the inference caller during shutdown, whether it waits for
         a free output ring slot, a reply or a starting worker. That caller
-        then stops the worker itself and raises."""
+        kills a worker that does not answer in time and raises; no further
+        frame is sent."""
         self._cancelled.set()
 
     def close(self) -> None:
