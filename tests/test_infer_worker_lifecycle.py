@@ -369,10 +369,10 @@ def test_subprocess_upscaler_cancel_leases_unblocks_waiting_caller(tmp_path, mon
 # creating "<file>.busy" to say that it has one.
 _HELD_WORKER = r'''
 import pathlib, struct, sys, time
-from multiprocessing import shared_memory
+from upscale_cli.infer_worker import attach_shared_memory
 
-shm_in = shared_memory.SharedMemory(name=sys.argv[1])
-shm_out = shared_memory.SharedMemory(name=sys.argv[2])
+shm_in = attach_shared_memory(sys.argv[1])
+shm_out = attach_shared_memory(sys.argv[2])
 answer = pathlib.Path(sys.argv[3])
 print("READY 2 CPUExecutionProvider", flush=True)
 while True:
