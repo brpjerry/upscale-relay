@@ -535,7 +535,6 @@ class MainWindow(DesktopFeatures, QMainWindow):
         panel_layout.setSpacing(0)
         panel_layout.addWidget(settings_title)
         panel_layout.addWidget(settings_scroll, stretch=1)
-        self.playback_settings_toggle.toggled.connect(self._set_settings_visible)
         self.playback_settings.visibilityChanged.connect(self._on_settings_visibility)
         self._settings_visible_before_fullscreen = False
 
@@ -673,6 +672,12 @@ class MainWindow(DesktopFeatures, QMainWindow):
             w.setVisible(False)
         self.fullscreen_btn = IconButton(Icons.fullscreen, icon_size=22)
         self.fullscreen_btn.setToolTip("Fullscreen — F or double-click the video; Esc exits")
+        # The top bar's settings button is out of reach in fullscreen: this one
+        # stands in for it, and shows only there.
+        self.fullscreen_settings_btn = IconButton(Icons.settings, icon_size=22)
+        self.fullscreen_settings_btn.setCheckable(True)
+        self.fullscreen_settings_btn.setToolTip("Playback settings")
+        self.fullscreen_settings_btn.setVisible(False)
         self.fallback_btn = QPushButton("Play locally")
         self.fallback_btn.setEnabled(False)
         self.fallback_btn.setVisible(False)  # offered only while a local file streams
@@ -800,6 +805,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         tools_layout.addWidget(self.mute_btn)
         tools_layout.addWidget(self.volume_slider)
         tools_layout.addSpacing(4)
+        tools_layout.addWidget(self.fullscreen_settings_btn)
         tools_layout.addWidget(self.fullscreen_btn)
         # Transport bar shared by every view: now playing, transport + seek,
         # then tracks, volume and fullscreen. It lives in one hideable panel
@@ -972,6 +978,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
             self.player.hdr_surface_stale.connect(self._reload_for_hdr_surface)
             self.player.hdr_output_changed.connect(self._on_hdr_output_shown)
             self.player.auto_hdr_refused.connect(self._remember_auto_hdr_refusal)
+        self.playback_settings_toggle.toggled.connect(self._set_settings_visible)
+        self.fullscreen_settings_btn.toggled.connect(self._set_settings_visible)
         self.fullscreen_btn.clicked.connect(self.toggle_fullscreen)
         if hasattr(self.player, "fullscreen_toggled"):
             self.player.fullscreen_toggled.connect(self.toggle_fullscreen)
@@ -1256,13 +1264,20 @@ class MainWindow(DesktopFeatures, QMainWindow):
         return self.controls_panel.y()
 
     def _set_settings_visible(self, visible: bool) -> None:
+        if self._controls_overlay:
+            # Opened or closed in fullscreen: leaving it keeps the sheet that way.
+            self._settings_visible_before_fullscreen = visible
         if visible:
             self._settings_reveal.show(self._settings_geometry())
         else:
             self._settings_reveal.hide()
+            if self._controls_overlay:
+                self.player.setFocus()  # keys (Space/F/arrows) go to the video again
+                self._controls_timer.start()  # the bar stayed up with the sheet
 
     def _on_settings_visibility(self, visible: bool) -> None:
         self.playback_settings_toggle.setChecked(visible)
+        self.fullscreen_settings_btn.setChecked(visible)
         if visible and not self._settings_reveal.shown:
             # Shown directly (not through the toggle): place it without motion.
             self.playback_settings.setGeometry(self._settings_geometry())
@@ -1599,6 +1614,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if self._controls_overlay:
             return
         self._controls_overlay = True
+        self.fullscreen_settings_btn.setVisible(True)
         # Taken out of the layout but left a child of the root, floating over
         # the video like the track card. Re-parenting it onto the QOpenGLWidget
         # left it visible to Qt yet missing from the composited frame.
@@ -1631,6 +1647,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if not self._controls_overlay:
             return
         self._controls_overlay = False
+        self.fullscreen_settings_btn.setVisible(False)
         self._controls_timer.stop()
         self._cursor_timer.stop()
         self.player.unsetCursor()
@@ -1714,7 +1731,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
     def _auto_hide_cursor(self) -> None:
         if not self._controls_overlay:
             return
-        if self._slider_down or self._pointer_over_controls():
+        if self._slider_down or self._settings_reveal.shown or self._pointer_over_controls():
             self._cursor_timer.start()
             return
         self.player.setCursor(Qt.BlankCursor)
@@ -1735,8 +1752,9 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if not self._controls_overlay:
             return
         # Keep the bar up while the pointer rests on it or is dragging the seek
-        # slider — the player sees no motion there to keep the timer alive.
-        if self._slider_down or self._pointer_over_controls():
+        # slider — the player sees no motion there to keep the timer alive —
+        # and while the settings sheet, which its button opened, is out.
+        if self._slider_down or self._settings_reveal.shown or self._pointer_over_controls():
             self._controls_timer.start()
             return
         self.tracks_btn.setChecked(False)

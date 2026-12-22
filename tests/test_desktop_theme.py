@@ -267,6 +267,66 @@ def test_fullscreen_bar_floats_over_the_window_not_the_video(window):
     assert window.controls_panel.isVisible()
 
 
+def _press_escape(window):
+    # To whatever holds the keyboard, as a real key press goes.
+    QTest.keyClick(QApplication.focusWidget() or window, Qt.Key_Escape)
+
+
+# Bugs caught: 0, False positives: 0
+def test_settings_open_over_the_video_in_fullscreen_and_hold_the_bar_up(window):
+    window.resize(1100, 700)
+    window.show()
+    window.activateWindow()
+    assert not window.fullscreen_settings_btn.isVisible()  # the top bar has one here
+    window.toggle_fullscreen()
+    window._reveal_controls()
+    assert wait_until(lambda: window.controls_panel.geometry() == window._overlay_geometry())
+    assert window.fullscreen_settings_btn.isVisible()
+    window.fullscreen_settings_btn.click()
+    assert wait_until(lambda: window.playback_settings.geometry() == window._settings_geometry())
+    assert window.isFullScreen() and window.model_combo.isVisible() and window.tier_combo.isVisible()
+    assert not window.playback_settings.geometry().intersects(window.controls_panel.geometry())
+
+    window._auto_hide_controls()  # the bar's timer ran out with the sheet open
+    window._auto_hide_cursor()
+    assert window._controls_reveal.shown
+    assert window.player.cursor().shape() != Qt.BlankCursor
+
+    # Escape closes the sheet first, also from a control inside it, and only
+    # then leaves fullscreen.
+    window.model_combo.setFocus()
+    _press_escape(window)
+    assert wait_until(lambda: not window.playback_settings.isVisible())
+    assert window.isFullScreen()
+    assert not window.fullscreen_settings_btn.isChecked()
+    assert window.player.hasFocus()
+    window._auto_hide_controls()
+    assert not window._controls_reveal.shown
+    _press_escape(window)
+    assert not window.isFullScreen()
+    assert not window.fullscreen_settings_btn.isVisible()
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize("used", [None, False, True])
+def test_leaving_fullscreen_keeps_the_settings_sheet_as_last_chosen(window, before, used):
+    window.resize(1100, 700)
+    window.show()
+    window.playback_settings_toggle.setChecked(before)
+    window.toggle_fullscreen()
+    assert not window.playback_settings.isVisible()
+    if used is not None:
+        window.fullscreen_settings_btn.click()
+        if not used:
+            window.fullscreen_settings_btn.click()
+            assert wait_until(lambda: not window.playback_settings.isVisible())
+    window.toggle_fullscreen()
+    expected = before if used is None else used
+    assert window.playback_settings.isVisible() == expected
+    assert window.playback_settings_toggle.isChecked() == expected
+
+
 def test_sidebar_slides_away_and_back_to_its_width(window):
     window.resize(1100, 600)
     window.show()
