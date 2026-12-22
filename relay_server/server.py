@@ -80,15 +80,17 @@ def discover_models(models_dir: str) -> dict[str, dict]:
     """Return model and ``.multi.json`` preset metadata, generating default
     sidecar manifests for ``.onnx`` files when absent.
 
-    Presets whose referenced ``.onnx`` files are missing or invalid are logged
-    and omitted rather than failing startup.
+    Models whose sidecar cannot be used, and presets whose referenced ``.onnx``
+    files are missing or invalid, are logged and omitted rather than failing
+    startup.
     """
     out: dict[str, dict] = {}
     root = Path(models_dir)
     for path in sorted(root.glob("*.onnx")):
         try:
             manifest = ModelManifest.load(path)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as err:
+            log.warning("skipping model %s: %s", path.name, err)
             continue
         out[path.stem] = {"path": str(path), "scale_factor": manifest.scale_factor}
     for path in sorted(root.glob("*.multi.json")):

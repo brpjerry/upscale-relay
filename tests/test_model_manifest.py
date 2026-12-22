@@ -1,4 +1,5 @@
 import json
+import logging
 
 import pytest
 
@@ -67,3 +68,53 @@ def test_discovery_generates_manifest_and_advertises_scale(tmp_path):
         "plain-model": {"path": str(model_path), "scale_factor": 2},
     }
     assert model_path.with_suffix(".json").exists()
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("value_range", 5),
+        ("value_range", [1.0]),
+        ("value_range", [0, 0.5, 1]),
+        ("value_range", ["0", "1"]),
+        ("value_range", [1, 1]),
+        ("value_range", None),
+        ("scale_factor", "2"),
+        ("scale_factor", 0),
+        ("channel_order", "gbr"),
+        ("channel_order", ["rgb"]),
+        ("max_height", "2159"),
+    ],
+)
+def test_discovery_skips_a_model_with_a_bad_sidecar_and_says_why(tmp_path, caplog, field, value):
+    for name in ("bad", "good"):
+        (tmp_path / f"{name}.onnx").touch()
+    sidecar = tmp_path / "bad.json"
+    sidecar.write_text(json.dumps({"scale_factor": 2, field: value}), encoding="utf-8")
+    # A preset built on the bad model goes with it; the scan still finishes.
+    for name in ("bad", "good"):
+        (tmp_path / f"{name}-chain.multi.json").write_text(
+            json.dumps({"stages": [{"model": f"{name}.onnx"}]}), encoding="utf-8",
+        )
+
+    with pytest.raises(ValueError, match=rf"bad\.json.*{field}"):
+        ModelManifest.load(tmp_path / "bad.onnx")
+    with caplog.at_level(logging.WARNING, logger="relay.server"):
+        models = discover_models(str(tmp_path))
+
+    assert set(models) == {"good", "good-chain"}
+    skipped = [record.getMessage() for record in caplog.records]
+    assert len(skipped) == 2  # the model, then the preset that uses it
+    assert all("bad.json" in message and field in message for message in skipped)
+
+
+# Bugs caught: 0, False positives: 0
+def test_discovery_names_a_sidecar_that_is_not_json(tmp_path, caplog):
+    (tmp_path / "bad.onnx").touch()
+    (tmp_path / "bad.json").write_text("{broken", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="relay.server"):
+        assert discover_models(str(tmp_path)) == {}
+
+    assert "bad.json" in caplog.text
