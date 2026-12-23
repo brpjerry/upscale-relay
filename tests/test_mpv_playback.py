@@ -410,17 +410,16 @@ def test_a_late_pause_report_does_not_undo_a_newer_command(tmp_path, local_playe
                 await asyncio.sleep(0.025)
 
     async def scenario():
-        await player.play_local(str(path))
-        await wait_until(lambda: player._mpv_paused is False)
-
         def hold_after_pause_report(_name, value):
             if value and not reported.is_set():
                 reported.set()
-                resume_reports.wait(5)
+                resume_reports.wait(30)
 
-        # Runs after the player's own observer, on the same mpv thread.
-        player.mpv.observe_property("pause", hold_after_pause_report)
         try:
+            await player.play_local(str(path))
+            await wait_until(lambda: player._mpv_paused is False)
+            # Runs after the player's own observer, on the same mpv thread.
+            player.mpv.observe_property("pause", hold_after_pause_report)
             if paused_by == "toggle":
                 player.set_paused(True)
             else:
@@ -434,6 +433,7 @@ def test_a_late_pause_report_does_not_undo_a_newer_command(tmp_path, local_playe
                 player._maybe_release_epoch()
                 assert player._epoch_released
             await asyncio.sleep(0.1)
+            assert player._mpv_paused  # the old report is what was handled
             assert not player._caller_paused and changes == []
             resume_reports.set()
             await wait_until(lambda: player._mpv_paused is False)

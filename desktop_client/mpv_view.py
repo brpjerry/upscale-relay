@@ -818,16 +818,17 @@ class MpvPlayerView(QOpenGLWidget):
         # An input.conf binding (cycle pause, frame-step…) pauses mpv without
         # the application seeing the command. Make it the caller's intent, or
         # the next epoch release, restart or fallback undoes it. The player's
-        # own pauses never get here: the load-time hold and the pause value
-        # mpv restores when a file stops arrive while the epoch is held or
+        # own pauses are not that: the load-time hold and the pause value mpv
+        # restores when a file stops normally arrive while the epoch is held or
         # retired, and our own writes set _caller_paused first.
         paused = self._mpv_paused
         if (not self._epoch_released or self._reloading
                 or paused == self._caller_paused):
             return
-        # The report can be older than our last write (a busy machine, a quick
-        # double toggle). Only then or after a binding do we get here, so ask
-        # mpv itself: our writes are synchronous, so it holds the newest value.
+        # A report of one can still come late, after we resumed (a busy machine,
+        # a quick double toggle). Only then or after a binding do we get here,
+        # so ask mpv itself: our writes are synchronous, so it holds the newest
+        # value. The read waits for mpv's core, as each of those writes does.
         try:
             if bool(self.mpv.pause) != paused:
                 return
