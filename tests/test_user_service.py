@@ -379,6 +379,24 @@ def test_requiring_pairing_is_an_option_of_the_unit(app, env_file):
 
 
 # Bugs caught: 0, False positives: 0
+def test_reusing_held_frames_is_an_option_of_the_unit(app, env_file):
+    env_file.write_text("RELAY_SERVER_ARGS=--reuse-held-frames --seek-discard-max-s 2\n")
+    tab = ServerTab(ServiceSettings(env_file))
+    try:
+        assert tab.held_frames_check.isChecked()
+        tab.port_spin.setValue(9000)
+        tab.save()
+        assert parse_args_value(env_file.read_text()) == [
+            "--port", "9000", "--reuse-held-frames", "--seek-discard-max-s", "2"]
+        tab.held_frames_check.setChecked(False)
+        assert tab.has_changes()
+        tab.save()
+        assert parse_args_value(env_file.read_text()) == ["--port", "9000", "--seek-discard-max-s", "2"]
+    finally:
+        tab.deleteLater()
+
+
+# Bugs caught: 0, False positives: 0
 def test_a_listening_address_is_shown_and_survives_a_save(app, env_file, monkeypatch):
     env_file.write_text("RELAY_SERVER_ARGS=--listen 192.0.2.7 --listen 127.0.0.1\n")
     tray, _notes = _tray(FakeService(RUNNING), env_file, monkeypatch)

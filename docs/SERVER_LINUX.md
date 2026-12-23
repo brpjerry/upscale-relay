@@ -133,8 +133,9 @@ firewall.
 
 ### Reusing held frames (optional)
 
-Animation often holds a drawing for two or three frames. With
-`--reuse-held-frames` in `RELAY_SERVER_ARGS` the server runs the model once for
+Animation often holds a drawing for two or three frames. With **Reuse held
+frames** on the Server tab of the tray's Configure window, or
+`--reuse-held-frames` in `RELAY_SERVER_ARGS`, the server runs the model once for
 such a drawing and sends the result again for the repeats, each at its own time.
 That saves GPU work; `held_frames` in `/status` shows how many frames did not
 need the model.

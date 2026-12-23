@@ -160,6 +160,14 @@ class ServerSettings:
         self._set("server/require_pairing", bool(v))
 
     @property
+    def reuse_held_frames(self) -> bool:
+        return self._qs.value("server/reuse_held_frames", False, type=bool)
+
+    @reuse_held_frames.setter
+    def reuse_held_frames(self, v: bool) -> None:
+        self._set("server/reuse_held_frames", bool(v))
+
+    @property
     def file_logging(self) -> bool:
         return self._qs.value("server/file_logging", True, type=bool)
 

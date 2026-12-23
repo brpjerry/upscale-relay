@@ -15,8 +15,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 pytest.importorskip("qasync")
 
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QSystemTrayIcon
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QSystemTrayIcon, QWidget
 
+from desktop_client import theme
 from relay_server import autostart
 from relay_server.config_window import FOLDER_PENDING_NOTE, FOLDER_SWITCH_DROPPED, ConfigWindow
 from relay_server.gui_settings import ServerSettings
@@ -110,6 +112,30 @@ def test_the_save_button_stays_on_a_small_screen(tray, settings):
         assert window.minimumSizeHint().height() <= 640
     finally:
         settings.require_pairing = False
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("width", [980, 640])
+def test_no_row_of_the_server_tab_is_squeezed_in_a_small_window(tray, app, width):
+    previous_accent = theme.accent_source()
+    theme.apply_oled_theme(app)  # as in the real window: its style decides how high a row is
+    try:
+        tray.open_config()
+        window = tray.config_window
+        window.resize(width, 500)
+        for _ in range(3):  # the text wraps, and the page follows
+            app.processEvents()
+        page = window.server_tab.scroll.widget()
+        squeezed = [
+            f"{type(row).__name__} {row.height()} < {needed}"
+            for row in page.findChildren(QWidget, options=Qt.FindDirectChildrenOnly)
+            if row.isVisible() and row.height() < (needed := max(
+                row.minimumSizeHint().height(),
+                row.heightForWidth(row.width()) if row.hasHeightForWidth() else 0))
+        ]
+        assert squeezed == []
+    finally:
+        theme.apply_theme(app, "auto", previous_accent)  # what other tests expect
 
 
 # Bugs caught: 0, False positives: 0
