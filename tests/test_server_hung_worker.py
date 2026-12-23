@@ -8,8 +8,10 @@ the TensorRT worker, driven through a real server and client.
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
@@ -17,9 +19,10 @@ import aiohttp
 import pytest
 
 from ports import free_port_pair
-from relay_client_core import RelayClient, SessionConfig
+from relay_client_core import RelayClient, SessionConfig, TeardownNotConfirmedError
 from relay_server.pipeline import PIPELINE_CLOSE_TIMEOUT_S
 from relay_server.server import RelayServer
+from relay_server.session import Session
 from upscale_cli import infer_worker
 
 # argv: behavior, marker file. The marker appears once the worker is in the
@@ -176,6 +179,111 @@ def test_a_session_closes_while_its_worker_still_starts(tmp_path, monkeypatch):
             await server.stop()
 
     workers.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+def test_an_engine_cut_off_by_the_kill_is_not_kept(tmp_path, monkeypatch):
+    # TensorRT's provider fails on an incomplete cache file at every later
+    # start instead of building the engine again.
+    workers = Workers(tmp_path, monkeypatch, ["never-ready"])
+    cache = workers.models / ".trt_cache"
+    cache.mkdir()
+    (cache / "other.engine").touch()
+    os.utime(cache / "other.engine", (time.time() - 60,) * 2)
+
+    async def scenario():
+        server = workers.server()
+        await server.start()
+        client = RelayClient("127.0.0.1", server.port)
+        try:
+            await client.connect()
+            opening = asyncio.create_task(client.open_session(workers.config))
+            await workers.reached()
+            (cache / "this.engine").write_bytes(b"the first half")
+            opening.cancel()
+            await asyncio.gather(opening, return_exceptions=True)
+            await client.teardown()
+        finally:
+            await client.close()
+            await server.stop()
+
+    workers.run(scenario())
+    assert [engine.name for engine in cache.iterdir()] == ["other.engine"]
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_starting_worker_that_cannot_be_stopped_is_reported(tmp_path, monkeypatch):
+    # It may still hold GPU memory: the release must not be confirmed.
+    workers = Workers(tmp_path, monkeypatch, ["never-ready"])
+
+    async def scenario():
+        server = workers.server()
+        await server.start()
+        client = RelayClient("127.0.0.1", server.port)
+        try:
+            await client.connect()
+            opening = asyncio.create_task(client.open_session(workers.config))
+            await workers.reached()
+
+            def wait(timeout=None):
+                raise subprocess.TimeoutExpired("worker", timeout)
+
+            monkeypatch.setattr(workers.started[0], "wait", wait)
+            opening.cancel()
+            await asyncio.gather(opening, return_exceptions=True)
+            with pytest.raises(TeardownNotConfirmedError):
+                await client.teardown()
+            assert (await _status(server))["restart_required"] is True
+        finally:
+            monkeypatch.delattr(workers.started[0], "wait")
+            workers.started[0].wait()
+            await client.close()
+            with pytest.raises(RuntimeError, match="restart the process"):
+                await server.stop()
+
+    workers.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+def test_no_worker_starts_for_a_session_that_closed_meanwhile(tmp_path, monkeypatch):
+    # Probing a file on a slow share takes a while; the stop arrives during it.
+    from relay_server import session as session_module
+
+    workers = Workers(tmp_path, monkeypatch, [])
+    closing, probe, close = threading.Event(), session_module.uplink_color_and_depth, Session.close
+
+    def slow_probe(*args):
+        workers.marker.touch()
+        assert closing.wait(30)
+        return probe(*args)
+
+    async def noted_close(self):
+        self.mark_closing()
+        closing.set()
+        await close(self)
+
+    monkeypatch.setattr(session_module, "uplink_color_and_depth", slow_probe)
+    monkeypatch.setattr(Session, "close", noted_close)
+    pipelines = []
+    monkeypatch.setattr(session_module, "Pipeline", lambda *args, **kwargs: pipelines.append(args))
+
+    async def scenario():
+        server = workers.server()
+        await server.start()
+        client = RelayClient("127.0.0.1", server.port)
+        try:
+            await client.connect()
+            opening = asyncio.create_task(client.open_session(workers.config))
+            await workers.reached()
+            opening.cancel()
+            await asyncio.gather(opening, return_exceptions=True)
+            await client.teardown()
+        finally:
+            await client.close()
+            await server.stop()
+
+    workers.run(scenario())
+    assert pipelines == []
 
 
 # Bugs caught: 0, False positives: 0

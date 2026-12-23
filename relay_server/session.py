@@ -649,6 +649,8 @@ class Session:
             dolby_vision=DolbyVisionConfig.from_wire(video.get("dolby_vision")),
             hdr10plus=video.get("hdr10plus") is True,
         )
+        if self._closing.is_set():
+            return  # closed while the source was probed
         # Pipeline construction can block for minutes when a model's TensorRT
         # engine is built for the first time; keepalives stop the client's
         # open_session timeout from firing meanwhile.

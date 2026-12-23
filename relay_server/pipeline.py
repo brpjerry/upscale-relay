@@ -65,6 +65,7 @@ from upscale_cli.fit import (
     fit_dimensions,
     interpolation_for_algorithm,
 )
+from upscale_cli.infer_worker import WorkerNotStopped
 from .display_mapping import (
     DisplayMapper,
     DisplayTarget,
@@ -776,6 +777,8 @@ class Pipeline:
         except BaseException as construction_error:
             try:
                 self._rollback_construction()
+                if isinstance(construction_error, WorkerNotStopped):
+                    raise construction_error
             except BaseException as cleanup_error:
                 self.construction_failed = True
                 failure = PipelineConstructionError(

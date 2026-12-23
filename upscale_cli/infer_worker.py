@@ -259,6 +259,11 @@ def provider_check() -> int:
     return 0
 
 
+class WorkerNotStopped(RuntimeError):
+    """A worker that never became usable could not be stopped either: it may
+    still hold GPU memory."""
+
+
 class SubprocessUpscaler:
     """OnnxUpscaler-compatible facade running inference out-of-process.
 
@@ -365,11 +370,15 @@ class SubprocessUpscaler:
             self._shm_in = shared_memory.SharedMemory(create=True, size=in_bytes)
             self._shm_out = shared_memory.SharedMemory(create=True, size=out_bytes)
             self._start_worker()
-        except BaseException:
-            with suppress(Exception):
+        except BaseException as error:
+            try:
                 self._kill()
-            with suppress(Exception):
-                self._release_shared_memory()
+            except Exception as kill_error:
+                raise WorkerNotStopped(
+                    f"inference worker could not be stopped: {kill_error}") from error
+            finally:
+                with suppress(Exception):
+                    self._release_shared_memory()
             raise
         self._cancelled = threading.Event()  # from here on cancel_leases()
 
@@ -483,9 +492,23 @@ class SubprocessUpscaler:
 
     def _kill(self) -> None:
         if self._proc is not None:
+            killed_at = None
             if self._proc.poll() is None:
+                killed_at = time.time()
                 self._proc.kill()
             self._reap_worker()
+            if killed_at is not None:
+                self._remove_cut_off_engines(killed_at)
+
+    def _remove_cut_off_engines(self, killed_at: float) -> None:
+        """ORT writes a TensorRT engine straight to its cache file and does not
+        replace one it cannot read: cut off by the kill, it would fail at every
+        later start. Removing one that was just finished costs a new build."""
+        for folder in {Path(stage.model_path).parent for stage in self._stages}:
+            for engine in (folder / ".trt_cache").glob("*.engine"):
+                with suppress(OSError):
+                    if engine.stat().st_mtime > killed_at - 2.0:
+                        engine.unlink()
 
     def _reap_worker(self) -> None:
         """Finish the old generation before pipes or shared buffers are reused."""
