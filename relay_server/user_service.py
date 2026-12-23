@@ -39,6 +39,7 @@ class ServiceState:
     load: str
     active: str
     sub: str
+    invocation: str = ""  # another one after every start
 
     @property
     def available(self) -> bool:
@@ -82,10 +83,10 @@ class UserService:
         return dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
 
     def state(self) -> ServiceState:
-        values = self._show("LoadState", "ActiveState", "SubState")
+        values = self._show("LoadState", "ActiveState", "SubState", "InvocationID")
         return ServiceState(
             values.get("LoadState", ""), values.get("ActiveState", ""),
-            values.get("SubState", ""),
+            values.get("SubState", ""), values.get("InvocationID", ""),
         )
 
     def start(self) -> None:

@@ -75,7 +75,7 @@ async def read_packet(reader: asyncio.StreamReader) -> MediaPacket:
     return MediaPacket(payload=payload, flags=flags, epoch=epoch, pts=pts, dts=dts)
 
 
-def _recv_exact(sock, n: int) -> bytes:
+def _recv_exact(sock, n: int, on_received=None) -> bytes:
     """Blocking socket equivalent of StreamReader.readexactly()."""
     data = bytearray(n)
     view = memoryview(data)
@@ -85,11 +85,14 @@ def _recv_exact(sock, n: int) -> bytes:
         if count == 0:
             raise EOFError("socket closed during framed packet")
         received += count
+        if on_received is not None:
+            on_received(count)
     return bytes(data)
 
 
-def read_packet_sync(sock) -> MediaPacket:
-    """Read one framed packet from a blocking socket.
+def read_packet_sync(sock, on_received=None) -> MediaPacket:
+    """Read one framed packet from a blocking socket. ``on_received`` is
+    called with the size of each part of the payload as it arrives.
 
     The desktop downlink uses this off the qasync/Qt loop so large lossless
     payloads are not limited by selector callbacks paced by GUI rendering.
@@ -97,7 +100,7 @@ def read_packet_sync(sock) -> MediaPacket:
     header = _recv_exact(sock, HEADER_LEN)
     payload_len, flags, epoch, pts, dts = _HEADER.unpack(header)
     _validate_payload_size(payload_len)
-    payload = _recv_exact(sock, payload_len) if payload_len else b""
+    payload = _recv_exact(sock, payload_len, on_received) if payload_len else b""
     return MediaPacket(payload=payload, flags=flags, epoch=epoch, pts=pts, dts=dts)
 
 

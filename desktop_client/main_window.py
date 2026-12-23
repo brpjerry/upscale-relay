@@ -2394,31 +2394,40 @@ class MainWindow(DesktopFeatures, QMainWindow):
                         client.base_url, code, f"{platform.node() or 'Desktop'} (desktop player)")
                 finally:
                     self.connect_btn.setEnabled(True)
-                self._show_pairing(False)
                 try:
                     self.credentials.set(host, port, client.credential)
                 except OSError as err:
                     saved = False
                     self.client_log.record("credential_not_saved", error=type(err).__name__)
+                if self.host_edit.text() != address:
+                    await client.close()  # another server was entered meanwhile
+                    return
+                self._show_pairing(False)
             caps = await client.connect()
         except asyncio.CancelledError:
             await client.close()
             raise
         except PairingError as err:
             await client.close()
+            if self.host_edit.text() != address:
+                return
             self.pair_code_edit.selectAll()
             self.pair_code_edit.setFocus()
             self.statusBar().showMessage(str(err), 10_000)
             return
         except Exception as err:
             await client.close()
+            # The answer of another server than the one entered by now must not
+            # ask for a code beside that one's address, or interrupt the typing.
+            if self.host_edit.text() != address:
+                return
             if _pairing_required(err):
-                # The answer of another server than the one entered by now
-                # must not ask for a code beside that one's address.
-                if self.host_edit.text() == address:
-                    self._ask_to_pair()
+                self._ask_to_pair()
                 return
             self._error("Connection failed", f"Could not reach {host}:{port}\n{err}")
+            return
+        if self.host_edit.text() != address:
+            await client.close()
             return
         await self._adopt_connected_client(client, caps)
         if not saved:

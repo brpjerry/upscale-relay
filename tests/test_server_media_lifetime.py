@@ -63,6 +63,37 @@ def test_closed_ack_releases_idle_media_sockets_and_payloads():
     asyncio.run(scenario())
 
 
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("reset", [True, False], ids=["reset", "closed"])
+def test_a_downlink_lost_during_a_write_is_no_unhandled_error(reset):
+    async def scenario():
+        relay, session, _ws, listener = await _server()
+        unhandled = []
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unhandled.append(context))
+        try:
+            _reader, writer, result = await _attach(listener, session, DIR_DOWNLINK)
+            assert result == b"\x00"
+            if reset:
+                writer.transport.abort()
+            else:
+                writer.close()
+            async with asyncio.timeout(10):
+                while session.downlink_attached:
+                    if not session.down_q.full():
+                        await session.down_q.put(MediaPacket(payload=bytes(1 << 20)))
+                    await asyncio.sleep(0.01)
+                while relay._media_handlers:
+                    await asyncio.sleep(0.01)
+            await asyncio.sleep(0)
+            assert unhandled == []
+        finally:
+            await session.close()
+            listener.close()
+            await listener.wait_closed()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("direction", [DIR_UPLINK, DIR_DOWNLINK])
 def test_duplicate_attachment_is_rejected_without_replacing_original(direction):
     async def scenario():

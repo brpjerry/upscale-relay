@@ -179,8 +179,8 @@ Additive: no protocol version change.
    connections were lost does not matter.
 5. A connection can also be lost without either end being told: it stays open
    and brings nothing. A client whose player has run dry, and is not paused,
-   treats it as lost after 15 s in which neither media nor `seek_progress` (§2)
-   arrived. A session's first media may take longer, and is not announced by
+   treats it as lost after 15 s in which neither media, be it a part of a
+   packet, nor `seek_progress` (§2) arrived. A session's first media may take longer, and is not announced by
    `seek_progress`: allow 60 s for it.
 6. A session with video that it cannot deliver waits for its replacement as
    long as the client reports buffered video, and 90 s from then on. Then it is
@@ -190,7 +190,10 @@ Additive: no protocol version change.
    session with nothing left to deliver has no such limit and lives as long as
    its control connection. A client that cannot get a connection accepted should
    give up within 60 s of having a control connection, end the playback with an
-   error and keep the position.
+   error and keep the position. A connection that is accepted, and lost again
+   within 15 s, does not start the 60 s again unless it brought more than the
+   first packet of its epoch, which can be the container's header alone. One that
+   lasted longer does: the server may have had nothing to send during a pause.
 
 Design invariants:
 - **Video PTS is never rewritten.** Outer packet timestamps and pipeline video
