@@ -40,7 +40,8 @@ its session id is absent therefore reads the outcome from that same response:
 means it must not open a replacement session until the server is restarted.
 
 Timing: the server notices a dead control connection through its WebSocket
-heartbeat (a ping every 20 s and 10 s for the pong, so within 30 s), and the
+heartbeat (a ping after 20 s without incoming data, and 10 s more for the pong,
+so within 30 s), and the
 pipeline close that follows is bounded at 15 s, after which it counts as
 failed. A session that had finished opening, and was not opened for a resume
 (§1.2), is therefore gone, or `restart_required` is set, within 45 s; it stays listed until then, so a
@@ -241,11 +242,14 @@ ignored. A server returns `error{code:"bad_message"}` for an unknown client
 request type; a client ignores an unknown server event type so additive
 notifications remain backward compatible.
 
-Both ends send WebSocket pings every 20 s and close the connection when a
-pong does not arrive in time, so a peer that vanished without closing (a
-suspended laptop, a dropped network) is noticed while idle rather than at the
-next request. No message type is involved and no protocol version change is
-required.
+The server sends a WebSocket ping once nothing has arrived on the connection
+for 20 s, and closes it when no answer arrives within 10 more seconds, so a
+peer that vanished without closing (a suspended laptop, a dropped network) is
+noticed while idle rather than at the next request. `relay_client_core` does
+the same from its end. Anything that arrives starts the 20 s again: during
+playback a client's `buffer_report`s mostly keep the server from pinging, so a
+client must not take missing pings for a dead connection. It sends its own.
+No message type is involved and no protocol version change is required.
 
 ### client → server
 
