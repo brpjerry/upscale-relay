@@ -467,8 +467,8 @@ class PresetsTab(QWidget):
         return [item.name for item in self.items]
 
     def usable_preset_names(self) -> list[str]:
-        """In-memory presets the server could run as they stand: savable,
-        with every stage model present (the Auto tab's choices).
+        """In-memory presets the server could run as they stand, with any
+        changes savable (the Auto tab's choices).
 
         A saved preset that keeps its name stays usable even while a new or
         renamed draft clashes with it: that draft is the one a save skips.
@@ -478,10 +478,12 @@ class PresetsTab(QWidget):
 
         def usable(item: _Item) -> bool:
             draft = item.draft
-            if draft is None:
+            if draft is None or not self.store.stages_usable(draft):
                 return False
+            if not item.modified:
+                return True  # even with a name that this window would not save
             others = () if draft.original_name == item.name else self._other_names(item)
-            return not self.store.validate(draft, other_presets=others) and not self.store.missing_models(draft)
+            return not self.store.validate(draft, other_presets=others)
 
         return [item.name for item in self.items if usable(item)]
 

@@ -12,9 +12,9 @@ need (:func:`trim_stages`). The server, the tray and ``upscale-cli`` share this
 module so their rules cannot drift; it stays free of Qt, aiohttp, onnx and
 onnxruntime imports.
 
-Errors fall in two classes only: a range whose model is missing gets a message
-naming the range and the model; every other problem is the one generic
-:data:`INVALID_MESSAGE`.
+Errors fall in two classes only: a range whose model is missing or has a wrong
+settings file gets a message naming the range and the model; every other
+problem is the one generic :data:`INVALID_MESSAGE`.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Callable, Collection, Mapping
 
 from .manifest import ModelSpec, ResolvedStage, load_model_spec, resolve_stages
+from .preset_store import PresetStore
 
 AUTO_MODEL_NAME = "Auto"  # reserved model name, like "passthrough"
 PASSTHROUGH_MODEL_NAME = "passthrough"
@@ -211,14 +212,14 @@ def missing_model_messages(
 
     ``available_models`` is the set of names ``discover_models`` returns.
     """
+    store = PresetStore(models_dir)
     messages = []
     for idx, entry in enumerate(config.ranges):
         if entry.model == PASSTHROUGH_MODEL_NAME or entry.model in available_models:
             continue
-        messages.append(
-            f"Auto disabled: {describe_range(config, idx)} uses {entry.model!r}, "
-            f"which was not found in {models_dir}"
-        )
+        error = store.model_error(entry.model)
+        why = f"but its settings file is wrong ({error})" if error else f"which was not found in {models_dir}"
+        messages.append(f"Auto disabled: {describe_range(config, idx)} uses {entry.model!r}, {why}")
     return messages
 
 

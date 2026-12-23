@@ -433,6 +433,10 @@ def test_auto_refuses_presets_the_server_would_skip(capsys, models):
     _write(models / "auto.json", {"ranges": [{"max_height": None, "model": "ChromaUp"}]})
     code, out, _ = _run(capsys, models, "auto", "show")
     assert code == 0 and "ChromaUp  (missing)" in out and "Auto is enabled" not in out
+    # A model that is there is not called missing.
+    _write(models / "auto.json", {"ranges": [{"max_height": None, "model": "2x_Odd"}]})
+    code, out, _ = _run(capsys, models, "auto", "show")
+    assert code == 0 and "2x_Odd  (settings file is wrong)" in out and "2x_Odd.json" in out
 
 
 # Bugs caught: 0, False positives: 0
