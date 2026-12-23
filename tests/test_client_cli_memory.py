@@ -5,6 +5,7 @@ import tracemalloc
 
 import pytest
 
+from ports import free_port_pair
 from relay_client_core import cli
 from relay_protocol import FLAG_DISCONTINUITY, FLAG_EOS, MediaPacket
 
@@ -111,3 +112,36 @@ def test_consumer_failure_closes_client(monkeypatch):
     with pytest.raises(RuntimeError, match="StopIteration"):
         asyncio.run(cli.run(arguments(decode=False)))
     assert client.closed
+
+
+# Bugs caught: 0, False positives: 0
+def test_decode_counts_the_frames_after_the_session_is_closed(tmp_path, monkeypatch, capsys):
+    # Counting blocks the client, for minutes with a long 4K stream. The server
+    # missed its pongs and kept the session for a client that was to resume it.
+    from relay_server.server import RelayServer
+    from upscale_cli.sample import make_sample
+
+    args = arguments(decode=True)
+    args.host, args.file, args.display = "127.0.0.1", str(tmp_path / "clip.mkv"), "64x48"
+    make_sample(args.file, frames=12, width=64, height=48, fps=24)
+    open_media = cli.av.open
+    while_counting = []
+
+    async def scenario():
+        server = RelayServer(str(tmp_path / "models"), free_port_pair())
+        await server.start()
+        args.port = server.port
+
+        def counting(source):
+            while_counting.append(dict(server.sessions))
+            return open_media(source)
+
+        monkeypatch.setattr(cli, "av", SimpleNamespace(open=counting))
+        try:
+            return await cli.run(args)
+        finally:
+            await server.stop()
+
+    assert asyncio.run(scenario()) == 0
+    assert while_counting == [{}]
+    assert "decoded frames: 12\n" in capsys.readouterr().out
