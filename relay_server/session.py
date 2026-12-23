@@ -107,6 +107,13 @@ def _sample_aspect_ratio(video: dict) -> Fraction:
 # the margin covers an event loop that runs the heartbeat late.
 _DETACH_WAIT_S = 45.0
 
+# How long the downlink may take nothing before the session is dropped.
+DOWNLINK_STALL_S = 30.0
+# For a session whose client can replace a lost media connection (PROTOCOL
+# §1.3), counted from when it has nothing buffered left: longer than the 60 s
+# in which clients try to.
+REATTACH_WINDOW_S = 90.0
+
 
 class State(str, Enum):
     OPEN = "open"
@@ -170,6 +177,7 @@ class Session:
                  default_resize_algorithm: str = DEFAULT_RESIZE_ALGORITHM,
                  lossless_hevc_profile: str = DEFAULT_LOSSLESS_HEVC_PROFILE,
                  seek_discard_max_s: float | None = None,
+                 reuse_held_frames: bool = False,
                  display_mapper: DisplayMapper | None = None,
                  resume_grace_s: float = 0.0,
                  auto: AutoPreset | None = None):
@@ -193,6 +201,7 @@ class Session:
         self.default_resize_algorithm = default_resize_algorithm
         self.lossless_hevc_profile = lossless_hevc_profile
         self.seek_discard_max_s = seek_discard_max_s
+        self.reuse_held_frames = reuse_held_frames
         # capabilities.display_mapping (PROTOCOL §3.6); None: not offered.
         self.display_mapper = display_mapper
         self.source_kind = "uplink"
@@ -221,6 +230,10 @@ class Session:
         self._media_connections: dict[int, tuple[asyncio.StreamWriter, asyncio.Task]] = {}
         self.uplink_attached = False
         self.downlink_attached = False
+        # The first epoch each attached connection may carry: a replacement
+        # starts with the epoch after the interrupted one (PROTOCOL §1.3).
+        self.media_from_epoch: dict[int, int] = {}
+        self._epoch_changed = asyncio.Event()
         self.last_buffer_report = time.monotonic()
         self.created = time.monotonic()
         self._loop = asyncio.get_running_loop()
@@ -229,11 +242,25 @@ class Session:
     # -- helpers ---------------------------------------------------------------
 
     def register_media(self, direction: int, writer: asyncio.StreamWriter) -> bool:
-        """Reserve exactly one live attachment per direction before accepting it."""
-        if self.state == State.CLOSED or self._close_task is not None:
+        """Reserve exactly one live attachment per direction before accepting it.
+
+        A session that can be resumed takes a new connection for one it still
+        holds (PROTOCOL §1.3): the client lost it, and this end has not
+        noticed. Only a holder of the session's media token gets here.
+        """
+        if self.state == State.CLOSED or self._closing.is_set():
             return False
-        if direction in self._media_connections:
-            return False
+        previous = self._media_connections.get(direction)
+        if previous is not None:
+            if self.resume_token is None:
+                return False
+            log.info("session %s: %s connection replaced", self.id,
+                     "uplink" if direction == DIR_UPLINK else "downlink")
+            old_writer, old_task = previous
+            old_writer.transport.abort()
+            old_task.cancel()
+        replaces = direction in self.media_from_epoch and self.resume_token is not None
+        self.media_from_epoch[direction] = self.epoch + 1 if replaces else 0
         self._media_connections[direction] = (writer, asyncio.current_task())
         self.uplink_attached = DIR_UPLINK in self._media_connections
         self.downlink_attached = DIR_DOWNLINK in self._media_connections
@@ -245,6 +272,10 @@ class Session:
             self._media_connections.pop(direction)
         self.uplink_attached = DIR_UPLINK in self._media_connections
         self.downlink_attached = DIR_DOWNLINK in self._media_connections
+
+    async def reach_epoch(self, epoch: int) -> None:
+        while self.epoch < epoch:
+            await self._epoch_changed.wait()
 
     async def _close_media(self, initiator: asyncio.Task | None) -> None:
         connections = list(self._media_connections.values())
@@ -300,8 +331,9 @@ class Session:
         self.ws = ws
         # A downlink still blocked from the dropout gets a fresh stall
         # window: TCP backs its retransmissions off, and may take a while to
-        # drain once the network is back.
-        self._stall_grace_until = time.monotonic() + 30.0
+        # drain once the network is back. A client whose downlink is gone gets
+        # all of its time to replace it.
+        self._stall_grace_until = time.monotonic() + REATTACH_WINDOW_S
         if self.pipeline is not None:
             self.pipeline.client_detached = False
 
@@ -360,7 +392,8 @@ class Session:
         except RuntimeError:
             pending.close()
             return  # the owning event loop has already shut down
-        deadline = time.monotonic() + 30.0
+        stall_s = DOWNLINK_STALL_S if self.resume_token is None else REATTACH_WINDOW_S
+        deadline = time.monotonic() + stall_s
         try:
             while self.state != State.CLOSED and pkt.epoch >= self.epoch:
                 try:
@@ -372,7 +405,9 @@ class Session:
                     if self.ws is None:
                         # Held for a resume: the network may be down. The
                         # grace period bounds the hold, not this deadline.
-                        deadline = now + 30.0
+                        deadline = now + stall_s
+                    elif self._plays_from_buffer():
+                        deadline = now + stall_s
                     elif (now >= deadline and self.resumable
                           and self.last_buffer_report < deadline
                           and now < deadline + _DETACH_WAIT_S):
@@ -382,7 +417,8 @@ class Session:
                         # live client reports within 500 ms and is dropped.
                         continue
                     elif now >= deadline:
-                        log.warning("session %s: downlink stalled >30s, dropping session", self.id)
+                        log.warning("session %s: downlink stalled >%.0fs, dropping session",
+                                    self.id, stall_s)
                         asyncio.run_coroutine_threadsafe(self.close(), self._loop)
                         return
                 except concurrent.futures.CancelledError:
@@ -392,6 +428,15 @@ class Session:
             # waiting behind the current epoch's media.
             if not delivery.done():
                 delivery.cancel()
+
+    def _plays_from_buffer(self) -> bool:
+        """The client can replace a lost downlink and has yet to miss it.
+
+        A paused client's last report stays above zero for ever, so it counts
+        only while a live client could have sent it."""
+        return (self.resume_token is not None and self.pipeline is not None
+                and self.pipeline.buffered_ms_now() > 0
+                and time.monotonic() - self.last_buffer_report < _DETACH_WAIT_S)
 
     async def _progress_keepalive(self, stage: str, message: str,
                                   done: asyncio.Event) -> None:
@@ -625,6 +670,7 @@ class Session:
                 resize_algorithm=resize_algorithm,
                 lossless_hevc_profile=self.lossless_hevc_profile,
                 seek_discard_max_s=self.seek_discard_max_s,
+                reuse_held_frames=self.reuse_held_frames,
                 aux_source_path=(resolved_path if self.aux_track_mode == "muxed" else None),
                 embed_aux_attachments=self.aux_attachment_mode == "embedded",
                 high_bit_depth=high_bit_depth,
@@ -730,6 +776,8 @@ class Session:
         # A malformed or absent display_target keeps the mapping (§3.6).
         display_target = DisplayTarget.from_wire(msg.get("display_target"))
         self.epoch = new_epoch
+        changed, self._epoch_changed = self._epoch_changed, asyncio.Event()
+        changed.set()
         await self._stop_seek_progress()
         # Drop everything queued for the downlink writer.
         try:
@@ -1018,6 +1066,7 @@ class Session:
             "provider": getattr(p.upscaler, "active_provider", None),
             "active_stages": list(getattr(p, "active_stage_names", ())),
             "model_skipped_by_bounds": bool(getattr(p, "model_skipped_by_bounds", False)),
+            "held_frames": p.held_frames_report(),
             "last_seek": p.stats.last_seek.report() if p.stats.last_seek else None,
             # Auto sessions only: the range picked (null bound: the last one).
             **({"auto": dict(p.auto)} if getattr(p, "auto", None) is not None else {}),

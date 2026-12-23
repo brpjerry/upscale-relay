@@ -49,10 +49,10 @@ def arguments(**extra):
     return SimpleNamespace(**dict(host="localhost", port=1, file="unused",
         display="32x32", model="passthrough", tier="lossless-ffv1",
         fit_mode="fit", resize_algorithm="server-default", high_bit_depth=None, display_target=None, mpv=False,
-        save=None, buffer_s=None, **extra))
+        save=None, buffer_s=None, pair=None, **extra))
 
 
-# Bugs caught: 0, False positives: 1
+# Bugs caught: 0, False positives: 2
 def test_playback_memory_does_not_grow_with_received_video(monkeypatch):
     def packets():
         for i in range(64):
@@ -71,7 +71,7 @@ def test_playback_memory_does_not_grow_with_received_video(monkeypatch):
     assert client.closed
 
 
-# Bugs caught: 0, False positives: 1
+# Bugs caught: 0, False positives: 2
 def test_decode_spool_keeps_only_latest_epoch_and_is_closed(monkeypatch):
     packets = [MediaPacket(b"old", pts=0),
                MediaPacket(b"new", flags=FLAG_DISCONTINUITY, epoch=1, pts=1),
@@ -104,7 +104,7 @@ def test_decode_spool_keeps_only_latest_epoch_and_is_closed(monkeypatch):
     assert client.closed
 
 
-# Bugs caught: 0, False positives: 1
+# Bugs caught: 0, False positives: 2
 def test_consumer_failure_closes_client(monkeypatch):
     client = Client([])  # unexpected iterator exhaustion in the receiver
     monkeypatch.setattr(cli, "RelayClient", lambda *args: client)

@@ -42,6 +42,27 @@ def test_add_update_remove_and_stale_resolution(monkeypatch):
     asyncio.run(scenario())
 
 
+# Bugs caught: 0, False positives: 0
+def test_every_ipv4_address_of_a_server_is_offered(monkeypatch):
+    async def scenario():
+        class Info:
+            port = 8590
+            properties = {b"server": b"Relay"}
+            def __init__(self, *args):
+                pass
+            async def async_request(self, *args):
+                return True
+            def parsed_scoped_addresses(self):
+                return ["fe80::1%eth0", "198.51.100.7", "192.0.2.7"]
+        monkeypatch.setattr(discovery, "AsyncServiceInfo", Info)
+        browser = discovery.ServerDiscovery(lambda _: None)
+        browser._zc = SimpleNamespace(zeroconf=None)
+        browser._change(None, discovery.SERVICE_TYPE, "server", ServiceStateChange.Added)
+        await asyncio.sleep(0)
+        assert browser.services["server"].addresses == ["198.51.100.7:8590", "192.0.2.7:8590"]
+    asyncio.run(scenario())
+
+
 def test_failed_resolution_and_shutdown_cancel_pending_tasks(monkeypatch):
     async def scenario():
         class Info:

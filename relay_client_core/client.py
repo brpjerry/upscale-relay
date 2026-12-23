@@ -148,6 +148,18 @@ RESUME_RETRY_DELAYS_S = (0.5, 1.0, 2.0, 4.0)
 RESUME_RETRY_MAX_S = 5.0
 
 
+# Replacing lost media connections (docs/PROTOCOL.md §1.3), with the attempts
+# and delays above: how long to try once the control connection is there. The
+# server keeps the session for longer.
+MEDIA_REATTACH_S = 60.0
+# A connection that stays open and brings nothing, while the consumer waits for
+# video, is lost as well: the peer vanished, or something between forgot it.
+# While the server prepares a seek it says so (seek_progress); it says nothing
+# before an opened session's first video, which can take longer.
+MEDIA_SILENCE_S = 15.0
+MEDIA_FIRST_SILENCE_S = 60.0
+_MEDIA_LOST = "The connection that carries the video was lost and could not be restored"
+
 # After an uplink write fails, how long the session may go on without one
 # before the client ends playback itself (the server may not notice).
 _UPLINK_LOSS_GRACE_S = 5.0
@@ -164,6 +176,10 @@ class ServerError(RuntimeError):
     def __init__(self, code: str | None, message: str):
         super().__init__(f"{code}: {message}")
         self.code = code
+
+
+class MediaRejectedError(RuntimeError):
+    """The server does not know the session a media connection is for."""
 
 
 class TeardownNotConfirmedError(RuntimeError):
@@ -307,6 +323,12 @@ class _ThreadBridgeQueue:
     def qsize(self) -> int:
         with self._condition:
             return len(self._items)
+
+    def finish(self) -> None:
+        """End the stream after what is queued, whatever room there is."""
+        with self._condition:
+            self._items.append(None)
+        self._wake()
 
     def close(self) -> None:
         with self._condition:
@@ -501,8 +523,19 @@ class RelayClient:
     _session_server_id: str | None = None
     # Set between session_opened arriving and open_session installing it.
     _installing: asyncio.Future | None = None
-    # The uplink pump's write failed (not re-attached, PROTOCOL §1.2).
+    # The uplink pump's write failed, and no new connection has replaced it.
     _uplink_lost = False
+    _reattach_task: asyncio.Task | None = None
+    _uplink_watch: asyncio.Task | None = None
+    # The uplink pump waits for the local file: silence is not the server's.
+    _source_reading = False
+    # The newest epoch whose end of stream has been received.
+    _downlink_eos_epoch = -1
+    # The current downlink connection has ended.
+    _downlink_over = False
+    # Replacing the media connections failed with nothing left to receive:
+    # the next seek tries again.
+    _media_gone = False
     # The current resume attempt sent resume_session.
     _resume_asked = False
     # The deferred resume-or-disconnect decision (_decide_after_install),
@@ -510,12 +543,15 @@ class RelayClient:
     _deciding: asyncio.Future | None = None
     on_reconnecting = None
     on_reconnected = None
+    on_media_lost = None
+    on_media_reattached = None
 
     def __init__(self, host: str, port: int):
         self._loop = asyncio.get_running_loop()
         self.host = host
         self.port = port
         self._http = aiohttp.ClientSession()
+        self._credential: str | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self.capabilities: dict | None = None
         self.session: SessionInfo | None = None
@@ -534,6 +570,7 @@ class RelayClient:
         self._uplink_generation = 0
         self._reader_task: asyncio.Task | None = None
         self._downlink_socket: socket.socket | None = None
+        self._downlink_socket_lock = threading.Lock()  # with _downlink_stop
         self._downlink_thread: threading.Thread | None = None
         self._downlink_stop = threading.Event()
         self._downlink_ready: asyncio.Future | None = None
@@ -548,6 +585,15 @@ class RelayClient:
         # resumed, or the server gave up on the session.
         self.source_error: str | None = None
         self.buffered_ms = 0  # consumer updates; buffer_report loop sends it
+        # The consumer has nothing left to play and wants to go on: not while
+        # it is paused, nor once it has the end of the stream. Then a silent
+        # connection counts as a lost one (_check_silence).
+        self.starved = False
+        self._seek_progress_seen = 0
+        self._silence_mark: tuple | None = None
+        self._silence_since = self._silence_checked = time.monotonic()
+        # Bytes received when a silent connection was last replaced.
+        self._silence_replaced_at = -1
         # The buffer the server should keep topped off, when the consumer
         # resizes it as it plays (PROTOCOL §5); None leaves the session's.
         self.buffer_target_ms: int | None = None
@@ -565,6 +611,13 @@ class RelayClient:
         # (docs/PROTOCOL.md §1.2). Media keeps flowing meanwhile if it can.
         self.on_reconnecting = None
         self.on_reconnected = None
+        # Called with no arguments when a media connection was lost and the
+        # client starts replacing it (docs/PROTOCOL.md §1.3), and when it has.
+        # Only the consumer knows the position to go on from: it must seek
+        # there from on_media_reattached, and nothing arrives until it does.
+        # Without that hook a lost connection ends the downlink queue.
+        self.on_media_lost = None
+        self.on_media_reattached = None
         self._last_activity = time.monotonic()
         self._attachment_view_dir: Path | None = None
 
@@ -582,6 +635,12 @@ class RelayClient:
         return task is not None and not task.done()
 
     @property
+    def reattaching(self) -> bool:
+        """A media connection was lost and is being replaced."""
+        task = self._reattach_task
+        return task is not None and not task.done()
+
+    @property
     def connected(self) -> bool:
         """False once the control connection has ended, for any reason."""
         return (
@@ -595,6 +654,19 @@ class RelayClient:
         if ":" in host:
             host = f"[{host}]"
         return f"http://{host}:{self.port}"
+
+    @property
+    def credential(self) -> str | None:
+        """What a server that requires pairing gave this device (PROTOCOL §7.1),
+        sent with every request from now on. None: nothing is sent."""
+        return self._credential
+
+    @credential.setter
+    def credential(self, value: str | None) -> None:
+        self._credential = value
+        self._http.headers.pop("Authorization", None)
+        if value is not None:
+            self._http.headers["Authorization"] = f"Bearer {value}"
 
     async def connect(self) -> dict:
         self._ws = await self._open_control()
@@ -729,6 +801,7 @@ class RelayClient:
                 if mtype == "seek_progress":
                     # Purely informational: seek_ready already acked the epoch, so
                     # this never resolves a pending request.
+                    self._seek_progress_seen += 1
                     if self.on_seek_progress is not None:
                         try:
                             self.on_seek_progress(msg)
@@ -855,14 +928,15 @@ class RelayClient:
                 break
             except (OSError, aiohttp.ClientError, asyncio.TimeoutError, RuntimeError,
                     ValueError) as err:
-                log.info("resume attempt failed: %r", err)
+                # Not its repr, which holds the request's headers.
+                log.info("resume attempt failed: %s: %s", type(err).__name__, err)
             else:
                 # No await between this check and success: a connection that
                 # dropped again during the catch-up is another attempt.
                 if self.connected:
                     log.info("resumed session %s", session.session_id)
                     if not self._media_intact(reply, media) or self._uplink_lost:
-                        self._end_media("A media connection to the server was lost")
+                        self._media_lost("A media connection to the server was lost")
                     self._notify("on_reconnected")
                     return
                 log.info("resumed connection dropped again")
@@ -944,12 +1018,130 @@ class RelayClient:
 
     def _end_media(self, reason: str) -> None:
         """End the downlink queue: its consumer stops playback and tears the
-        session down, as for any ended downlink. A media connection lost in
-        a dropout is not re-attached (docs/PROTOCOL.md §1.2)."""
+        session down, as for any ended downlink."""
         log.warning("%s; ending playback", reason)
         if self.source_error is None:
             self.source_error = reason
         self._down_q.close()
+
+    # -- replacing media connections (docs/PROTOCOL.md §1.3) ------------------------
+
+    def _can_reattach(self) -> bool:
+        return (
+            self.on_media_reattached is not None and self._can_resume()
+            and (self.capabilities or {}).get("media_reattach") is True
+            and self.state != "closed" and self.source_error is None
+            and not any(error.get("fatal") for error in self.errors)
+        )
+
+    def _media_lost(self, reason: str) -> None:
+        if not self._start_reattach():
+            self._end_media(reason)
+
+    def _start_reattach(self) -> bool:
+        """Replace the media connections, unless that is under way. False when
+        this session cannot: the caller ends playback as it always has."""
+        if self.reattaching:
+            return True
+        if not self._can_reattach():
+            return False
+        log.warning("a media connection was lost; replacing it")
+        self._media_gone = False
+        self._reattach_task = asyncio.create_task(self._reattach_loop())
+        if not self._epoch_complete:
+            self._notify("on_media_lost")
+        return True
+
+    @property
+    def _epoch_complete(self) -> bool:
+        """All of the current epoch has arrived: nothing is missed yet."""
+        return self._downlink_eos_epoch == self.epoch
+
+    async def _reattach_loop(self) -> None:
+        loop = asyncio.get_running_loop()
+        if self._uplink_task is not None:
+            self._uplink_task.cancel()  # its epoch is over; the next seek starts one
+        deadline = None
+        delays = iter(())
+        while True:
+            self._drop_media()
+            asked = loop.time()
+            try:
+                # The seek that follows needs the control connection, and the
+                # dropout that took it may last.
+                await self._await_resume(waited=True)
+            except ConnectionError:
+                self._end_media("The connection to the server was lost")
+                return
+            if deadline is None or loop.time() - asked > 0.5:
+                deadline = loop.time() + MEDIA_REATTACH_S
+                delays = iter(RESUME_RETRY_DELAYS_S)
+            try:
+                async with asyncio.timeout(
+                        min(RESUME_ATTEMPT_TIMEOUT_S, max(1.0, deadline - loop.time()))):
+                    await self._connect_media()
+                if self._downlink_over:
+                    raise ConnectionError("the new downlink was lost at once")
+            except MediaRejectedError:
+                self._end_media("The server ended the session")
+                return
+            except (OSError, EOFError, asyncio.TimeoutError) as err:
+                log.info("could not replace the media connections: %r", err)
+            else:
+                log.info("media connections replaced")
+                self._uplink_lost = False
+                # On the next loop turn, when `reattaching` already reads False.
+                loop.call_soon(self._reattached)
+                return
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                self._drop_media()
+                if self._epoch_complete:
+                    # What was received plays to its end; only a seek needs more.
+                    self._media_gone = True
+                else:
+                    self._end_media(_MEDIA_LOST)
+                return
+            await asyncio.sleep(min(next(delays, RESUME_RETRY_MAX_S), remaining))
+
+    def _check_silence(self) -> None:
+        """Every half second: replace a connection that has stopped bringing
+        the video the consumer waits for."""
+        now = time.monotonic()
+        received = self._downlink_bytes_total
+        mark = (received, self.epoch, self._seek_progress_seen)
+        # A gap between checks was a resume of the control connection, or this
+        # computer asleep: the server gets its time after it.
+        watched = now - self._silence_checked < 5.0
+        self._silence_checked = now
+        if (mark != self._silence_mark or not watched or not self.starved
+                or self._epoch_complete or self._source_reading or self.reattaching
+                or not self._can_reattach()):
+            self._silence_mark, self._silence_since = mark, now
+            return
+        opening = self.epoch == 0 and received == 0
+        if now - self._silence_since < (MEDIA_FIRST_SILENCE_S if opening else MEDIA_SILENCE_S):
+            return
+        if received == self._silence_replaced_at:
+            self._end_media("The server stopped sending video")  # over new connections too
+            return
+        log.warning("no video for %.0f s", now - self._silence_since)
+        self._silence_replaced_at = received
+        self._start_reattach()
+
+    def _reattached(self) -> None:
+        if not (self._epoch_complete or self.reattaching
+                or self._closing or self._tearing_down):
+            self._notify("on_media_reattached")
+
+    def _drop_media(self) -> None:
+        """Let go of the media connections, keeping what was received."""
+        self._abandon_downlink()
+        if self._uplink_watch is not None:
+            self._uplink_watch.cancel()
+        writer, self._uplink_writer = self._uplink_writer, None
+        if writer is not None:
+            writer.transport.abort()
 
     async def _catch_up(self, reply: dict) -> None:
         """Catch up with what the server said while the connection was gone.
@@ -1199,6 +1391,8 @@ class RelayClient:
         async with self._http.get(
             f"{self.base_url}/library", params=params,
         ) as response:
+            if response.status == 401:
+                raise ServerError("pairing_required", "this device is no longer paired with the server")
             response.raise_for_status()
             payload = await response.json()
             return {
@@ -1213,31 +1407,46 @@ class RelayClient:
     # -- media ------------------------------------------------------------------
 
     async def attach_media(self) -> None:
+        await self._connect_media()
+        self._report_task = asyncio.create_task(self._buffer_report_loop())
+
+    async def _connect_media(self) -> None:
         assert self.session is not None
+        up_r = up_w = None
         if self.session.uplink_token is not None:
             up_r, up_w = await asyncio.open_connection(self.host, self.session.media_port)
-            up_w.write(build_handshake(DIR_UPLINK, self.session.uplink_token))
-            await up_w.drain()
-            if await up_r.readexactly(1) != b"\x00":
-                raise RuntimeError("uplink handshake rejected")
+            try:
+                up_w.write(build_handshake(DIR_UPLINK, self.session.uplink_token))
+                await up_w.drain()
+                if await up_r.readexactly(1) != b"\x00":
+                    raise MediaRejectedError("uplink handshake rejected")
+            except BaseException:
+                up_w.transport.abort()
+                raise
             self._uplink_writer = up_w
+        self._downlink_stop = threading.Event()
+        self._downlink_over = False
         self._downlink_ready = self._loop.create_future()
         self._downlink_thread = threading.Thread(
             target=self._downlink_receiver_work,
+            args=(self._downlink_stop, self._downlink_ready),
             name="relay-downlink",
             daemon=True,
         )
         self._downlink_thread.start()
         try:
             await asyncio.wait_for(asyncio.shield(self._downlink_ready), timeout=30)
+            if up_r is not None and (up_r.at_eof() or up_r.exception() is not None):
+                raise ConnectionError("the uplink was lost before the downlink was there")
         except BaseException:
             if not self._downlink_ready.done():
                 self._downlink_ready.cancel()
-            self._stop_downlink_receiver()
-            if self._downlink_thread.is_alive():
-                await asyncio.to_thread(self._downlink_thread.join, 5.0)
+            elif not self._downlink_ready.cancelled():
+                self._downlink_ready.exception()  # retrieved, if a cancellation came first
+            self._drop_media()
             raise
-        self._report_task = asyncio.create_task(self._buffer_report_loop())
+        if up_r is not None:
+            self._uplink_watch = asyncio.create_task(self._watch_uplink(up_r, up_w))
 
     async def start_uplink(self, from_pts: int | None = None, discontinuity: bool = False,
                            epoch: int | None = None) -> None:
@@ -1257,7 +1466,8 @@ class RelayClient:
         # seek can bump self.epoch before the task is scheduled, and a stale
         # task stamping the new epoch interleaves two streams of one epoch
         # (docs/PROTOCOL.md §4 forbids exactly this).
-        if epoch != self.epoch or self.track is None or self._closing:
+        if (epoch != self.epoch or self.track is None or self._closing
+                or self.reattaching):  # the seek that follows starts it
             return
         # Claim the demux iterator here, on the event loop, never on a worker.
         # packets() only takes a new iterator generation (the seek and every
@@ -1305,7 +1515,8 @@ class RelayClient:
                     # Nor may one already resumed: if nothing ends the session
                     # shortly, the downlink would wait for input for ever.
                     self._uplink_lost = True
-                    self._loop.call_later(_UPLINK_LOSS_GRACE_S, self._uplink_loss_check)
+                    if not self._start_reattach():
+                        self._loop.call_later(_UPLINK_LOSS_GRACE_S, self._uplink_loss_check)
                 return False
             return True
 
@@ -1314,7 +1525,11 @@ class RelayClient:
                 # One thread hop + one drain per batch: per-packet round-trips
                 # need ~2 loop turns each and starve the server when the GUI
                 # loop is slow (see _UPLINK_BATCH above).
-                batch = await asyncio.to_thread(next_batch)
+                self._source_reading = True
+                try:
+                    batch = await asyncio.to_thread(next_batch)
+                finally:
+                    self._source_reading = False
                 if not current():
                     return
                 buf = bytearray()
@@ -1339,6 +1554,18 @@ class RelayClient:
             if current():
                 self._fail_source(err)
 
+    async def _watch_uplink(self, reader: asyncio.StreamReader,
+                            writer: asyncio.StreamWriter) -> None:
+        """Notice a lost uplink that nothing is being written to: the pump may
+        have handed its last packets to the socket, and the server then waits
+        for ever for what was lost on the way."""
+        try:
+            await reader.read(1)  # the server sends nothing here: this is the end
+        except OSError:
+            pass
+        if writer is self._uplink_writer:
+            self._start_reattach()
+
     def _uplink_loss_check(self) -> None:
         if (self._uplink_lost and self.session is not None and not self._closing
                 and not self._tearing_down and not self.resuming):
@@ -1356,17 +1583,20 @@ class RelayClient:
         self.source_error = f"Could not read the source file: {str(err) or type(err).__name__}"
         self._down_q.close()
 
-    def _finish_downlink_setup(self, error: Exception | None = None) -> None:
-        future = self._downlink_ready
-        if future is None or future.done():
+    @staticmethod
+    def _finish_downlink_setup(future: asyncio.Future, error: Exception | None = None) -> None:
+        if future.done():
             return
         if error is None:
             future.set_result(None)
         else:
             future.set_exception(error)
 
-    def _downlink_receiver_work(self) -> None:
-        """Blocking high-throughput media receiver, isolated from qasync."""
+    def _downlink_receiver_work(self, stop: threading.Event, opened: asyncio.Future) -> None:
+        """Blocking high-throughput media receiver, isolated from qasync.
+
+        ``stop`` and ``opened`` are this connection's: it can still be
+        connecting when it was given up on and a newer one has its own."""
         assert self.session is not None
         sock: socket.socket | None = None
         ready = False
@@ -1380,18 +1610,26 @@ class RelayClient:
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, _DOWNLINK_SOCKET_BUFFER)
             except OSError:
                 pass  # platform buffer limits vary; blocking large reads still fix qasync pacing
-            self._downlink_socket = sock
+            with self._downlink_socket_lock:
+                if stop.is_set():
+                    return
+                self._downlink_socket = sock
             sock.sendall(build_handshake(DIR_DOWNLINK, self.session.downlink_token))
-            if sock.recv(1) != b"\x00":
-                raise RuntimeError("downlink handshake rejected")
+            reply = sock.recv(1)
+            if not reply:
+                raise ConnectionError("the server closed the downlink during its handshake")
+            if reply != b"\x00":
+                raise MediaRejectedError("downlink handshake rejected")
             ready = True
             try:
-                self._loop.call_soon_threadsafe(self._finish_downlink_setup)
+                self._loop.call_soon_threadsafe(self._finish_downlink_setup, opened)
             except RuntimeError:
                 return
 
-            while not self._downlink_stop.is_set():
+            while not stop.is_set():
                 pkt = read_packet_sync(sock)
+                if pkt.eos:
+                    self._downlink_eos_epoch = pkt.epoch
                 with self._downlink_stats_lock:
                     self._downlink_bytes_total += len(pkt.payload)
                     self._downlink_packets_total += 1
@@ -1402,30 +1640,46 @@ class RelayClient:
         except (EOFError, OSError, ConnectionError, RuntimeError, ValueError) as err:
             if not ready:
                 try:
-                    self._loop.call_soon_threadsafe(self._finish_downlink_setup, err)
+                    self._loop.call_soon_threadsafe(self._finish_downlink_setup, opened, err)
                 except RuntimeError:
                     pass
-            elif not self._downlink_stop.is_set():
+            elif not stop.is_set():
                 log.info("downlink closed: %r", err)
         finally:
-            if ready and batch and not self._downlink_stop.is_set():
+            if ready and batch and not stop.is_set():
                 current = self.epoch
                 batch = [p for p in batch if p is None or p.epoch >= current]
                 self._down_q.put_batch_from_thread(batch)
-            if ready and not self._downlink_stop.is_set():
-                self._down_q.put_batch_from_thread([None])
+            if ready and not stop.is_set():
+                try:
+                    self._loop.call_soon_threadsafe(self._downlink_ended, stop)
+                except RuntimeError:
+                    pass  # event loop already closed
             if sock is not None:
                 try:
                     sock.close()
                 except OSError:
                     pass
-            if self._downlink_socket is sock:
-                self._downlink_socket = None
+            with self._downlink_socket_lock:
+                if self._downlink_socket is sock:
+                    self._downlink_socket = None
+
+    def _downlink_ended(self, stop: threading.Event) -> None:
+        if stop.is_set():
+            return
+        self._downlink_over = True
+        if not self._start_reattach():
+            self._down_q.finish()
 
     def _stop_downlink_receiver(self) -> None:
-        self._downlink_stop.set()
         self._down_q.close()
-        sock = self._downlink_socket
+        self._abandon_downlink()
+
+    def _abandon_downlink(self) -> None:
+        """End the receiver without a word to the consumer."""
+        with self._downlink_socket_lock:
+            self._downlink_stop.set()
+            sock = self._downlink_socket
         if sock is not None:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
@@ -1443,6 +1697,7 @@ class RelayClient:
             try:
                 # Sampled after any resume in progress, not before it.
                 await self._await_resume()
+                self._check_silence()
                 fields = {"buffered_ms": int(self.buffered_ms)}
                 # Normalised like the server reads it; an unusable value is
                 # left out rather than ending the reports.
@@ -1518,6 +1773,8 @@ class RelayClient:
         """Full docs/PROTOCOL.md §4 seek dance. On a session that negotiated
         display mapping (§3.6), every seek names the display for its epoch:
         ``display_target``, else the one already asked for."""
+        if self.reattaching and self._epoch_complete:
+            self._notify("on_media_lost")  # not missed while all had arrived
         self.epoch += 1
         epoch = self.epoch
         fields = {}
@@ -1535,6 +1792,8 @@ class RelayClient:
                     future.set_result({"type": "seek_ready", "epoch": key[1]})
         if self._uplink_task is not None:
             self._uplink_task.cancel()
+        if self._media_gone:
+            self._start_reattach()
         # Drop already-received downlink data.
         try:
             while True:
@@ -1579,7 +1838,7 @@ class RelayClient:
 
     async def teardown(self) -> None:
         self._tearing_down = True
-        for task in (self._uplink_task, getattr(self, "_report_task", None)):
+        for task in (self._uplink_task, getattr(self, "_report_task", None), self._reattach_task):
             if task is not None:
                 task.cancel()
         # close() forgets the session; an unacknowledged teardown names it.
@@ -1812,7 +2071,8 @@ class RelayClient:
         await asyncio.shield(self._begin_close())
 
     async def _close(self) -> None:
-        tasks = [t for t in (self._resume_task, self._uplink_task, self._reader_task,
+        tasks = [t for t in (self._resume_task, self._reattach_task, self._uplink_task,
+                             self._uplink_watch, self._reader_task,
                              getattr(self, "_report_task", None)) if t is not None]
         for task in tasks:
             task.cancel()

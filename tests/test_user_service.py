@@ -274,6 +274,97 @@ def test_restart_announces_the_port_now_in_server_env(app, env_file, monkeypatch
         tray.tray.hide()
 
 
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("listen,shown", [
+    ("--listen [2001:DB8:0::7]", "[2001:db8::7]"),
+    ("--listen 0:0:0:0:0:0:0:0", "[::1]"),
+    ("--listen :: --listen 0.0.0.0", "192.0.2.10"),
+    ("", "192.0.2.10"),
+])
+def test_the_address_shown_is_one_that_works(app, env_file, monkeypatch, listen, shown):
+    monkeypatch.setattr("relay_server.mdns.primary_ipv4", lambda: "192.0.2.10")
+    env_file.write_text(f"RELAY_SERVER_ARGS={listen}\n")
+    tray, _notes = _tray(FakeService(RUNNING), env_file, monkeypatch)
+    try:
+        assert tray._connection_address() == f"Control {shown}:8590 · Media {shown}:8591"
+    finally:
+        tray.tray.hide()
+
+
+# Bugs caught: 0, False positives: 0
+def test_an_open_window_shows_what_the_restarted_unit_requires(app, env_file, monkeypatch):
+    tray, _notes = _tray(FakeService(RUNNING), env_file, monkeypatch)
+
+    async def scenario():
+        await _start(tray)
+        TrayApp.open_config(tray)
+        tab = tray.config_window.server_tab
+        for line, required in (("--require-pairing", True), ("", False)):
+            env_file.write_text(f"RELAY_SERVER_ARGS={line}\n")  # edited by hand
+            await tray.restart()
+            assert tab.pairing_check.isChecked() is required
+            assert tab.pairing_box.isHidden() is not required and not tab.has_changes()
+        # An edit that is not saved yet neither prevents that nor gets lost.
+        port = tab.port_spin.value()
+        tab.port_spin.setValue(9200)
+        env_file.write_text("RELAY_SERVER_ARGS=--require-pairing\n")
+        await tray.restart()
+        assert tab.pairing_check.isChecked() and not tab.pairing_box.isHidden()
+        assert tab.port_spin.value() == 9200 and tab.has_changes()
+        tab.port_spin.setValue(port)
+        assert not tab.has_changes()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        tray.config_window.release()
+        tray.config_window.close()
+        tray.config_window.deleteLater()
+        tray.tray.hide()
+
+
+# Bugs caught: 0, False positives: 0
+def test_requiring_pairing_is_an_option_of_the_unit(app, env_file):
+    env_file.write_text("RELAY_SERVER_ARGS=--require-pairing\n")
+    tab = ServerTab(ServiceSettings(env_file))
+    try:
+        assert tab.pairing_check.isChecked()
+        tab.pairing_check.setChecked(False)
+        tab.save()
+        assert parse_args_value(env_file.read_text()) == []
+        # Added by hand while the window is open: another change must not drop it.
+        env_file.write_text("RELAY_SERVER_ARGS=--require-pairing\n")
+        tab.port_spin.setValue(9000)
+        tab.save()
+        assert parse_args_value(env_file.read_text()) == ["--port", "9000", "--require-pairing"]
+        assert tab.pairing_check.isChecked() and not tab.pairing_box.isHidden()
+        assert not tab.has_changes()
+        tab.pairing_check.setChecked(False)
+        tab.save()
+        tab.pairing_check.setChecked(True)
+        tab.save()
+        assert parse_args_value(env_file.read_text()) == ["--port", "9000", "--require-pairing"]
+    finally:
+        tab.deleteLater()
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_listening_address_is_shown_and_survives_a_save(app, env_file, monkeypatch):
+    env_file.write_text("RELAY_SERVER_ARGS=--listen 192.0.2.7 --listen 127.0.0.1\n")
+    tray, _notes = _tray(FakeService(RUNNING), env_file, monkeypatch)
+    tab = ServerTab(ServiceSettings(env_file))
+    try:
+        asyncio.run(_start(tray))
+        assert "192.0.2.7:8590" in tray._address_action.text()
+        tab.port_spin.setValue(9000)
+        tab.save()
+        assert parse_args_value(env_file.read_text()) == [
+            "--port", "9000", "--listen", "192.0.2.7", "--listen", "127.0.0.1"]
+    finally:
+        tab.deleteLater()
+        tray.tray.hide()
+
+
 # Bugs caught: 1, False positives: 0
 @pytest.mark.parametrize("after", [RETRYING, ServiceState("loaded", "activating", "start-pre")])
 def test_a_start_still_settling_leaves_the_menu_usable(app, env_file, monkeypatch, after):

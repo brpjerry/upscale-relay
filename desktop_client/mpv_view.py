@@ -30,6 +30,7 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from relay_client_core.buffering import cache_target_ms, cached_forward_seek_possible
 from relay_client_core.client import DisplayTarget
+from relay_protocol import NO_TS
 
 from . import hdr_output
 from .hdr_view import _RESCALE_LIMIT, HdrPresenter, _fit  # noqa: F401 - _fit: tests use it here
@@ -84,7 +85,7 @@ _MIB = 1024 * 1024
 
 # Properties the periodic stats read, kept current by mpv's event thread.
 _OBSERVED_PROPERTIES = (
-    "time-pos", "duration", "avsync", "frame-drop-count",
+    "time-pos", "duration", "avsync", "frame-drop-count", "speed",
     "demuxer-cache-duration", "demuxer-cache-state", "paused-for-cache", "seeking", "path",
     "volume", "mute", "audio-delay", "sub-delay", "aid", "sid",
     "hwdec-current", "video-params",
@@ -689,6 +690,7 @@ class MpvPlayerView(QOpenGLWidget):
         self._task: asyncio.Task | None = None
         self._stats_task: asyncio.Task | None = None
         self._source_path: str | None = None
+        self._http_headers_lock = threading.Lock()
         self._downlink_codec: str | None = None
         self._source_has_audio = True
         self._local_playback = False
@@ -700,6 +702,8 @@ class MpvPlayerView(QOpenGLWidget):
         self._last_audio_output: tuple[int, bool] | None = None
         self._fps = 30.0
         self._fed = 0
+        self._received_pts: int | None = None  # the newest video timestamp received
+        self._time_base = Fraction(1, 1000)
         self._pending_start: float | None = None  # seek target for next reload
         self._epoch_base = 0  # frames fed before the current epoch's stream
         self._tracks_reported = False
@@ -818,14 +822,22 @@ class MpvPlayerView(QOpenGLWidget):
         # An input.conf binding (cycle pause, frame-step…) pauses mpv without
         # the application seeing the command. Make it the caller's intent, or
         # the next epoch release, restart or fallback undoes it. The player's
-        # own pauses never get here: the load-time hold and the pause value
-        # mpv restores when a file stops arrive while the epoch is held or
-        # retired, and our own writes set _caller_paused first. Reading the
-        # latest observation skips a value superseded before this ran.
+        # own pauses are not that: the load-time hold and the pause value mpv
+        # restores when a file stops normally arrive while the epoch is held or
+        # retired, and our own writes set _caller_paused first.
         paused = self._mpv_paused
         if (not self._epoch_released or self._reloading
                 or paused == self._caller_paused):
             return
+        # A report of one can still come late, after we resumed (a busy machine,
+        # a quick double toggle). Only then or after a binding do we get here,
+        # so ask mpv itself: our writes are synchronous, so it holds the newest
+        # value. The read waits for mpv's core, as each of those writes does.
+        try:
+            if bool(self.mpv.pause) != paused:
+                return
+        except Exception:
+            return  # the core is shutting down
         self._caller_paused = paused
         self.paused_changed.emit(paused)
 
@@ -1558,6 +1570,10 @@ class MpvPlayerView(QOpenGLWidget):
 
     # -- public API -----------------------------------------------------------
 
+    # For a source on a server that requires pairing (PROTOCOL §7.1). Set apart
+    # from the URL, which mpv repeats in messages.
+    source_credential: str | None = None
+
     def start(self, session, downlink_q: asyncio.Queue, time_base: Fraction,
               source_path: str | None = None, avg_rate: Fraction | None = None,
               source_has_audio: bool = True, *, paused: bool = False,
@@ -1587,6 +1603,7 @@ class MpvPlayerView(QOpenGLWidget):
         self._cached_tracks = []
         self._relay_eos_epoch = None
         self._transport_failed = False
+        self._time_base = time_base
         self._task = asyncio.create_task(self._consume(downlink_q))
         self._stats_task = asyncio.create_task(self._stats_loop())
 
@@ -1608,6 +1625,7 @@ class MpvPlayerView(QOpenGLWidget):
         self._load_generation += 1
         self._cancel_cached_seek()
         self._fed = 0
+        self._received_pts = None
         # A seek is a new Matroska file. Enumerate its tracks and remap cached
         # descriptors before releasing the epoch; numeric IDs can change.
         self._tracks_reported = False
@@ -1660,6 +1678,7 @@ class MpvPlayerView(QOpenGLWidget):
         self._reload_settle_until = time.monotonic() + 0.15
         self._relay_eos_epoch = None
         self._fed = 0
+        self._received_pts = None
         self._restart_seen = False
         self._external_ready = False
         self._prebuffer_ready = False
@@ -1701,6 +1720,8 @@ class MpvPlayerView(QOpenGLWidget):
             return
         self._external_attach_started = True
         source = self._source_path
+        headers = ([f"Authorization: Bearer {self.source_credential}"]
+                   if self.source_credential and source.startswith("http://") else [])
         source_has_audio = self._source_has_audio
         chosen_audio = self._chosen_audio_id
         chosen_subtitle = self._chosen_subtitle_id
@@ -1722,10 +1743,18 @@ class MpvPlayerView(QOpenGLWidget):
                     chosen_audio is None if source_has_audio
                     else chosen_subtitle is None and not subtitle_choice_made
                 )
-                self.mpv.command(
-                    "audio-add" if source_has_audio else "sub-add", source,
-                    "select" if select else "auto",
-                )
+                # The header is for this file only, and mpv has one setting
+                # for all: what a script or a key binding opens must not get it.
+                with self._http_headers_lock:
+                    before = self.mpv["http-header-fields"]
+                    self.mpv["http-header-fields"] = [*before, *headers]
+                    try:
+                        self.mpv.command(
+                            "audio-add" if source_has_audio else "sub-add", source,
+                            "select" if select else "auto",
+                        )
+                    finally:
+                        self.mpv["http-header-fields"] = before
 
                 # Unlike Android's MediaCodec build, desktop mpv does not
                 # reliably publish audio-pts while pause=yes holds the epoch.
@@ -2136,6 +2165,8 @@ class MpvPlayerView(QOpenGLWidget):
                     if trace:
                         print("[trace] reload done", flush=True, file=_sys.stderr)
                 first = False
+                if pkt.pts != NO_TS and (self._received_pts is None or pkt.pts > self._received_pts):
+                    self._received_pts = pkt.pts
                 if pkt.payload and self._buffer is not None:
                     self._buffer.feed(pkt.payload)
                     self._fed += 1
@@ -2168,6 +2199,7 @@ class MpvPlayerView(QOpenGLWidget):
             if self._reloading:
                 if self.client is not None:
                     self.client.buffered_ms = 0
+                    self.client.starved = not self._caller_paused  # a seek's first bytes
                 continue
             # Observed values (see _OBSERVED_PROPERTIES), not synchronous
             # reads. They stay live while paused: buffered_ms must keep
@@ -2201,6 +2233,13 @@ class MpvPlayerView(QOpenGLWidget):
             buffered_ms = mpv_buffered_ms + pre_mpv_ms
             if self.client is not None:
                 self.client.buffered_ms = buffered_ms
+                # Not while only a slow external file holds the epoch: then
+                # the server is silent because the buffer is full.
+                self.client.starved = (
+                    (buffering or not (self._restart_seen and self._prebuffer_ready))
+                    and not self._caller_paused
+                    and self._relay_eos_epoch is None and not self._local_playback
+                )
                 # Keep the server filling the cache, however long that is at
                 # this stream's bitrate; until mpv holds a usable sample, the
                 # session keeps the target it has. Bytes and duration from
@@ -2238,6 +2277,12 @@ class MpvPlayerView(QOpenGLWidget):
             self.telemetry_changed.emit(PlaybackTelemetry(
                 float(pos) if pos is not None else None, _prop("duration"), buffered_ms,
                 receive_stats["mbps"], drop or 0, avsync or 0.0, stable,
+                received_s=(
+                    float(self._received_pts * self._time_base)
+                    if self._received_pts is not None and self._relay_eos_epoch is None
+                    and not self._local_playback else None
+                ),
+                starved=buffering, speed=_prop("speed") or 1.0,
             ))
             if buffering != was_buffering:
                 was_buffering = buffering

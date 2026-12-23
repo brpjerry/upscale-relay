@@ -115,6 +115,61 @@ sudo firewall-cmd --permanent --add-port=8590-8591/tcp --add-service=mdns
 sudo firewall-cmd --reload
 ```
 
+The server accepts connections on every network interface. To limit it, name
+the addresses of this computer that it may use, beside the other options in
+`RELAY_SERVER_ARGS`. The option applies to both ports and can be repeated:
+
+```bash
+RELAY_SERVER_ARGS=--listen 192.0.2.10 --listen 127.0.0.1
+```
+
+It takes effect with `systemctl --user restart upscale-relay-server`. An address
+that the computer does not have (yet) makes the server fail to start; the unit
+tries again every 5 seconds. mDNS then announces only the IPv4 addresses among
+them, on their networks only, and nothing at all for `--listen 127.0.0.1` alone.
+Anyone who can reach an address the server listens on can use the server, unless
+it requires pairing; which networks can reach it is up to routing and the
+firewall.
+
+### Reusing held frames (optional)
+
+Animation often holds a drawing for two or three frames. With
+`--reuse-held-frames` in `RELAY_SERVER_ARGS` the server runs the model once for
+such a drawing and sends the result again for the repeats, each at its own time.
+That saves GPU work; `held_frames` in `/status` shows how many frames did not
+need the model.
+
+Compressed repeats are rarely identical, so a frame that is close enough to the
+last one the model got counts as a repeat. Of 255 brightness levels, no block of
+8x8 pixels may differ by more than 1 on average, no pixel by more than 8, and the
+whole picture by no more than 0.1 on average. On the lossless quality levels only
+identical frames count, which compressed videos hardly have. The option is off by
+default, because very slow movement can stay within these limits.
+
+### Pairing (optional)
+
+By default the server lets in every device. With `--require-pairing` in
+`RELAY_SERVER_ARGS`, and after a restart, a device has to be paired once before it
+can browse the library, play files or open a session:
+
+```bash
+relay-server --pair             # shows a code for one device, valid for 10 minutes
+relay-server --paired-devices   # lists the paired devices with their ids
+relay-server --revoke 1a2b3c4d  # locks that device out, at once
+```
+
+In the tray app, **Only let in paired devices** on the Server tab does the same.
+Once that is saved, the tab shows the paired devices and a button for a code.
+
+Run these commands as the user the server runs as. They work while the server
+runs, and need no restart. If you changed the server's `XDG_STATE_HOME` or
+`UPSCALE_RELAY_LOCK_DIR`, set it for them and for the tray app too. With pairing
+on, `/status` needs a credential as well, so a browser no longer shows it.
+
+Pairing does not encrypt anything. Someone who can listen on the network can read
+a device's credential and use it, so it is no replacement for a trusted network
+or a VPN.
+
 `http://<server>:8590/status` reports per-session pipeline fps and per-stage
 timings, as on Windows.
 
@@ -142,8 +197,8 @@ the tray controls that service:
   restart or a crash that happened elsewhere.
 - The Server tab edits `RELAY_SERVER_ARGS` in
   `~/.config/upscale-relay/server.env` (execution provider, port, library
-  folders, mDNS), keeps every other option there, and restarts the unit. The
-  models folder is the unit's and is only shown.
+  folders, mDNS, pairing), keeps every other option there, and restarts the
+  unit. The models folder is the unit's and is only shown.
 - The server logs to the journal (`journalctl --user -u upscale-relay-server`).
   The notifications for connecting clients and playback come only from a server
   the tray runs itself.

@@ -2,6 +2,7 @@
 
 import os
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -388,6 +389,69 @@ def test_periodic_stats_read_observed_properties_not_native_ones(tmp_path, local
         loop.run_until_complete(scenario())
 
 
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("paused_by", ["toggle", "load hold"])
+def test_a_late_pause_report_does_not_undo_a_newer_command(tmp_path, local_player, paused_by):
+    """mpv reports a pause change on its event thread. On a busy machine the
+    report of a pause is handled after the player already resumed mpv."""
+    from qt_helpers import playback_loop
+    from upscale_cli.sample import make_sample
+
+    path = tmp_path / "toggle.mkv"
+    make_sample(str(path), frames=240, width=64, height=64, fps=24)
+    player = local_player
+    changes = []
+    player.paused_changed.connect(changes.append)
+    reported, resume_reports = threading.Event(), threading.Event()
+
+    async def wait_until(predicate):
+        async with asyncio.timeout(5):
+            while not predicate():
+                await asyncio.sleep(0.025)
+
+    async def scenario():
+        def hold_after_pause_report(_name, value):
+            if value and not reported.is_set():
+                reported.set()
+                resume_reports.wait(30)
+
+        try:
+            await player.play_local(str(path))
+            await wait_until(lambda: player._mpv_paused is False)
+            # Runs after the player's own observer, on the same mpv thread.
+            player.mpv.observe_property("pause", hold_after_pause_report)
+            if paused_by == "toggle":
+                player.set_paused(True)
+            else:
+                player._epoch_released = False
+                player.mpv.pause = True
+            assert reported.wait(5)  # in Qt's queue, which has not run since
+            if paused_by == "toggle":
+                player.set_paused(False)
+            else:
+                player._restart_seen = player._external_ready = player._prebuffer_ready = True
+                player._maybe_release_epoch()
+                assert player._epoch_released
+            await asyncio.sleep(0.1)
+            assert player._mpv_paused  # the old report is what was handled
+            assert not player._caller_paused and changes == []
+            resume_reports.set()
+            await wait_until(lambda: player._mpv_paused is False)
+            await asyncio.sleep(0.1)
+            assert not player._caller_paused and changes == []
+            # A pause mpv makes itself, as for an input.conf binding, still counts.
+            player.mpv.command("cycle", "pause")
+            await wait_until(lambda: changes)
+            assert player._caller_paused and changes == [True]
+        finally:
+            resume_reports.set()
+            player.stop()
+            await asyncio.sleep(0)
+
+    with playback_loop(QApplication.instance()) as loop:
+        loop.run_until_complete(scenario())
+
+
 def test_idle_inhibition_tracks_native_pause_eof_and_stop(tmp_path, local_player):
     from qt_helpers import playback_loop
     from upscale_cli.sample import make_sample
@@ -519,6 +583,7 @@ class ConsumerProbe:
         self.errors = []
         self.failed = SimpleNamespace(emit=self.errors.append)
         self.buffers = []
+        self._received_pts = None
         self.on_load = on_load
         self.finished_buffers = asyncio.Queue()
 
@@ -553,6 +618,7 @@ async def consume_through_epoch_eos(player, queue):
         await asyncio.gather(task, return_exceptions=True)
 
 
+# Bugs caught: 0, False positives: 0
 def test_stale_downlink_payload_and_eof_cannot_touch_current_stream():
     async def scenario():
         player = ConsumerProbe(epoch=2)
@@ -560,14 +626,16 @@ def test_stale_downlink_payload_and_eof_cannot_touch_current_stream():
         for packet in (
             MediaPacket(b"", flags=FLAG_EOS, epoch=1),
             MediaPacket(b"old-header", flags=FLAG_DISCONTINUITY, epoch=1),
-            MediaPacket(b"old-body", epoch=1),
+            MediaPacket(b"old-body", epoch=1, pts=9000),
             MediaPacket(b"current-header", flags=FLAG_DISCONTINUITY, epoch=2),
-            MediaPacket(b"current-body", epoch=2),
+            MediaPacket(b"current-body", epoch=2, pts=200),
+            MediaPacket(b", reordered", epoch=2, pts=100),
             MediaPacket(b"", flags=FLAG_EOS, epoch=2),
         ):
             queue.put_nowait(packet)
         await consume_through_epoch_eos(player, queue)
-        assert player.buffers == [([b"current-header", b"current-body"], [True])]
+        assert player.buffers == [([b"current-header", b"current-body", b", reordered"], [True])]
+        assert player._received_pts == 200  # how far the video has arrived
         assert player.errors == []
 
     asyncio.run(scenario())

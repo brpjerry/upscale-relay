@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import platform
 import time
 from pathlib import Path
 
@@ -55,7 +56,14 @@ from PySide6.QtWidgets import (
 )
 from qasync import asyncSlot
 
-from relay_client_core import RelayClient, SessionConfig, TeardownNotConfirmedError
+from relay_client_core import (
+    CredentialStore,
+    PairingError,
+    RelayClient,
+    SessionConfig,
+    TeardownNotConfirmedError,
+    pair,
+)
 
 from .chapters import (
     Chapter,
@@ -83,6 +91,7 @@ from .widgets import (
     SlideSlot,
     Spinner,
     StatusDot,
+    VideoNotice,
     VolumeSlider,
     WheelGuard,
     WrapText,
@@ -93,6 +102,7 @@ from .widgets import (
 from .features import DesktopFeatures
 from .browser_state import PROGRESS_ROLE, BrowserTree, LocalLibraryProxy, restore_server_tree
 from .history import server_identity
+from .keep_up import KeepUpMonitor
 from .options import DesktopOptions
 
 try:
@@ -110,6 +120,9 @@ _SERVER_PAGE_SIZE = 100
 _RECONNECT_DELAYS_S = (0.0, 2.0, 5.0)
 _RELEASE_WAIT_NOTE = "Waiting for the server to release the previous session…"
 _RESUMING_NOTE = "Lost the connection to the server; reconnecting while the buffer plays…"
+_REATTACHING_NOTE = "Lost the video connection. Reconnecting…"
+# A replacement usually takes a moment: no message over the video before this.
+_REATTACHING_NOTICE_S = 1.0
 # The reconnect after a teardown the server never acknowledged runs inside the
 # uninterruptible teardown: bound each attempt like one /status request.
 _UNCONFIRMED_RECONNECT_TIMEOUT_S = 10.0
@@ -150,6 +163,10 @@ def _source_is_hdr(session) -> bool:
         return bool(known)
     return bool(getattr(session, "downlink_hdr", False)
                 or getattr(session, "downlink_mapping", None) is not None)
+
+
+def _pairing_required(error: Exception) -> bool:
+    return getattr(error, "code", None) == "pairing_required"
 
 
 def _server_address(host: str, port: int) -> str:
@@ -383,6 +400,15 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self.host_edit.setMaximumWidth(280)
         self.host_edit.setPlaceholderText("Server host:port")
         self.host_edit.setToolTip("Upscale server address")
+        # Shown only while the server at that address asks for a pairing code.
+        self.pair_code_edit = QLineEdit()
+        self.pair_code_edit.setProperty("pill", True)
+        self.pair_code_edit.setFixedWidth(130)
+        self.pair_code_edit.setPlaceholderText("Pairing code")
+        self.pair_code_edit.setToolTip("The code that the server shows")
+        self.pair_code_edit.setMaxLength(16)
+        self.pair_code_edit.hide()
+        self.credentials = CredentialStore()
         self.connect_btn = QPushButton("Connect")
         self.autoconnect_check = FlatSwitch("Connect automatically on launch")
         self.autoconnect_check.setToolTip("Connect to this server automatically on launch")
@@ -463,6 +489,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         bar_layout.addSpacing(4)
         bar_layout.addWidget(self.host_edit)
         bar_layout.addWidget(self.nearby_btn)
+        bar_layout.addWidget(self.pair_code_edit)
         # Stop ends the session, so it sits with the connection controls
         # rather than among the transport buttons; shown only while it applies.
         self.stop_btn = AutoHideButton("Stop")
@@ -535,7 +562,6 @@ class MainWindow(DesktopFeatures, QMainWindow):
         panel_layout.setSpacing(0)
         panel_layout.addWidget(settings_title)
         panel_layout.addWidget(settings_scroll, stretch=1)
-        self.playback_settings_toggle.toggled.connect(self._set_settings_visible)
         self.playback_settings.visibilityChanged.connect(self._on_settings_visibility)
         self._settings_visible_before_fullscreen = False
 
@@ -673,6 +699,12 @@ class MainWindow(DesktopFeatures, QMainWindow):
             w.setVisible(False)
         self.fullscreen_btn = IconButton(Icons.fullscreen, icon_size=22)
         self.fullscreen_btn.setToolTip("Fullscreen — F or double-click the video; Esc exits")
+        # The top bar's settings button is out of reach in fullscreen: this one
+        # stands in for it, and shows only there.
+        self.fullscreen_settings_btn = IconButton(Icons.settings, icon_size=22)
+        self.fullscreen_settings_btn.setCheckable(True)
+        self.fullscreen_settings_btn.setToolTip("Playback settings")
+        self.fullscreen_settings_btn.setVisible(False)
         self.fallback_btn = QPushButton("Play locally")
         self.fallback_btn.setEnabled(False)
         self.fallback_btn.setVisible(False)  # offered only while a local file streams
@@ -800,6 +832,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         tools_layout.addWidget(self.mute_btn)
         tools_layout.addWidget(self.volume_slider)
         tools_layout.addSpacing(4)
+        tools_layout.addWidget(self.fullscreen_settings_btn)
         tools_layout.addWidget(self.fullscreen_btn)
         # Transport bar shared by every view: now playing, transport + seek,
         # then tracks, volume and fullscreen. It lives in one hideable panel
@@ -930,6 +963,9 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self._controls_reveal = Reveal(
             self.controls_panel, offset=QPoint(0, self.controls_panel.height()), fade=False,
             show_ms=theme.NORMAL, easing=QEasingCurve(QEasingCurve.OutCubic), frames=self._frame_clock)
+        self.video_notice = VideoNotice(self._root, self.player, frames=self._frame_clock)
+        self._keep_up = KeepUpMonitor()
+        self._keep_up_told: set[str] = set()  # history keys of the videos it spoke for
         # Installed only now: eventFilter reads the widgets created above, and
         # an exception raised inside a Qt virtual is a native crash.
         self.player.installEventFilter(self)  # reposition overlay on resize
@@ -948,6 +984,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
         # -- signals ---------------------------------------------------------------
         self.connect_btn.clicked.connect(self.on_connect)
         self.host_edit.returnPressed.connect(self._on_host_entered)
+        self.host_edit.textChanged.connect(lambda: self._show_pairing(False))
+        self.pair_code_edit.returnPressed.connect(self._on_host_entered)
         self.browser_toggle.toggled.connect(self._on_browser_toggled)
         self.autoconnect_check.toggled.connect(
             lambda v: setattr(self.settings, "auto_connect", v))
@@ -972,6 +1010,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
             self.player.hdr_surface_stale.connect(self._reload_for_hdr_surface)
             self.player.hdr_output_changed.connect(self._on_hdr_output_shown)
             self.player.auto_hdr_refused.connect(self._remember_auto_hdr_refusal)
+        self.playback_settings_toggle.toggled.connect(self._set_settings_visible)
+        self.fullscreen_settings_btn.toggled.connect(self._set_settings_visible)
         self.fullscreen_btn.clicked.connect(self.toggle_fullscreen)
         if hasattr(self.player, "fullscreen_toggled"):
             self.player.fullscreen_toggled.connect(self.toggle_fullscreen)
@@ -1057,6 +1097,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         # gets the room and the sidebar footer names the server.
         self.host_edit.setVisible(not connected)
         self.nearby_btn.setVisible(not connected)
+        self.pair_code_edit.hide()
         # Connecting is the primary action only until it has happened.
         self.connect_btn.setProperty("primary", not connected)
         self.connect_btn.style().unpolish(self.connect_btn)
@@ -1125,6 +1166,27 @@ class MainWindow(DesktopFeatures, QMainWindow):
                 else "Choose a video from the file browser."
             )
         self.subheading.setText(message)
+
+    def _show_pairing(self, needed: bool) -> None:
+        """Ask for a pairing code next to the address, or stop asking."""
+        if needed == (not self.pair_code_edit.isHidden()):
+            return
+        self.pair_code_edit.clear()
+        self.pair_code_edit.setVisible(needed)
+        self.connect_btn.setText("Pair" if needed else "Connect")
+        self._update_idle_guidance()
+
+    def _ask_to_pair(self) -> None:
+        # Not an error to dismiss: the field and the text over the video say
+        # what is needed.
+        self._show_pairing(True)
+        self.pair_code_edit.setFocus()
+        self.statusBar().showMessage("This server only lets in paired devices.", 10_000)
+
+    def _new_client(self, host: str, port: int) -> RelayClient:
+        client = RelayClient(host, port)
+        client.credential = self.credentials.get(host, port)
+        return client
 
     def _on_host_entered(self) -> None:
         if self.client is None:
@@ -1251,18 +1313,28 @@ class MainWindow(DesktopFeatures, QMainWindow):
 
     def _controls_top(self) -> int:
         """Top of the control bar's resting place, in root coordinates."""
-        if self._controls_overlay:
+        if self._controls_overlay or self._controls_dock_h is not None:  # or on its way back
             return self._root.height() - self.controls_panel.height()
         return self.controls_panel.y()
 
     def _set_settings_visible(self, visible: bool) -> None:
+        if self._controls_overlay:
+            # Opened or closed in fullscreen: leaving it keeps the sheet that way.
+            self._settings_visible_before_fullscreen = visible
         if visible:
+            self.tracks_btn.setChecked(False)  # the sheet would cover the track card
             self._settings_reveal.show(self._settings_geometry())
+            if self._controls_overlay:
+                self._reveal_controls()  # the button can be pressed while the bar slides away
         else:
             self._settings_reveal.hide()
+            if self._controls_overlay:
+                self.player.setFocus()  # keys (Space/F/arrows) go to the video again
+                self._controls_timer.start()  # the bar stayed up with the sheet
 
     def _on_settings_visibility(self, visible: bool) -> None:
         self.playback_settings_toggle.setChecked(visible)
+        self.fullscreen_settings_btn.setChecked(visible)
         if visible and not self._settings_reveal.shown:
             # Shown directly (not through the toggle): place it without motion.
             self.playback_settings.setGeometry(self._settings_geometry())
@@ -1560,8 +1632,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
             self._show_player_cursor()
             self.player.setFocus()  # keys (Space/F/arrows) go to the video
         else:
-            self.playback_settings.setVisible(self._settings_visible_before_fullscreen)
             self._exit_overlay_controls()
+            self.playback_settings.setVisible(self._settings_visible_before_fullscreen)
             if self._was_maximized:
                 self.showMaximized()
             else:
@@ -1583,7 +1655,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
             if self._info_reveal.shown:
                 self._hide_info_panel()
                 return
-            if self.playback_settings.isVisible():
+            if self._settings_reveal.shown:
                 self._set_settings_visible(False)
                 return
             if self.isFullScreen():
@@ -1599,6 +1671,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if self._controls_overlay:
             return
         self._controls_overlay = True
+        self.fullscreen_settings_btn.setVisible(True)
         # Taken out of the layout but left a child of the root, floating over
         # the video like the track card. Re-parenting it onto the QOpenGLWidget
         # left it visible to Qt yet missing from the composited frame.
@@ -1631,6 +1704,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if not self._controls_overlay:
             return
         self._controls_overlay = False
+        self.fullscreen_settings_btn.setVisible(False)
         self._controls_timer.stop()
         self._cursor_timer.stop()
         self.player.unsetCursor()
@@ -1714,7 +1788,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
     def _auto_hide_cursor(self) -> None:
         if not self._controls_overlay:
             return
-        if self._slider_down or self._pointer_over_controls():
+        if self._slider_down or self._settings_reveal.shown or self._pointer_over_controls():
             self._cursor_timer.start()
             return
         self.player.setCursor(Qt.BlankCursor)
@@ -1735,8 +1809,9 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if not self._controls_overlay:
             return
         # Keep the bar up while the pointer rests on it or is dragging the seek
-        # slider — the player sees no motion there to keep the timer alive.
-        if self._slider_down or self._pointer_over_controls():
+        # slider — the player sees no motion there to keep the timer alive —
+        # and while the settings sheet, which its button opened, is out.
+        if self._slider_down or self._settings_reveal.shown or self._pointer_over_controls():
             self._controls_timer.start()
             return
         self.tracks_btn.setChecked(False)
@@ -1762,6 +1837,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
                 self._toggle_info_panel()
         if obj is self.player and event.type() == QEvent.Resize:
             self._position_idle_guidance()
+            self.video_notice.reposition()
         if obj is self._root and event.type() == QEvent.Resize:
             if self._controls_overlay or self._controls_dock_h is not None:
                 self._position_overlay()
@@ -1781,7 +1857,10 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if self._session_source is not None:
             self.idle_hint.hide()
             return
-        if self.client is None:
+        if self.client is None and not self.pair_code_edit.isHidden():
+            text = ("Pair with your server\n\nIt only lets in paired devices. Have it show a code "
+                    "(relay-server --pair), then enter that above.")
+        elif self.client is None:
             text = "Connect to your server\n\nEnter its address above, then choose a video from the file browser."
         else:
             location = "Local or Server" if self._server_caps.get("library") else "the file browser"
@@ -1889,6 +1968,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
         client.on_disconnected = lambda: self._on_control_lost(client)
         client.on_reconnecting = lambda: self._on_control_resuming(client)
         client.on_reconnected = lambda: self._on_control_resumed(client)
+        client.on_media_lost = lambda: self._on_media_lost(client)
+        client.on_media_reattached = lambda: self._on_media_reattached(client)
         self.settings.server_host, self.settings.server_port = client.host, client.port
         # Keep the saved model only once one was chosen; a fresh install
         # takes the server's first entry (Auto when it offers one), as does a
@@ -2190,6 +2271,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self.client_log.record(
             "control_resuming", host=client.host, port=client.port,
             session=getattr(session, "session_id", None))
+        self._keep_up.restart()  # what stalls now is not a slow stream
         self.statusBar().showMessage(_RESUMING_NOTE)
 
     def _on_control_resumed(self, client) -> None:
@@ -2202,6 +2284,44 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if self.statusBar().currentMessage() == _RESUMING_NOTE:
             self.statusBar().showMessage("Reconnected to the server", 4000)
 
+    def _on_media_lost(self, client) -> None:
+        """A connection that carries this playback's video was lost: the
+        client is replacing it (PROTOCOL §1.3) while the buffer plays."""
+        if client is not self.client or self._closing:
+            return
+        self.client_log.record(
+            "media_lost", position=self._position_s, session=client.session.session_id)
+        self.statusBar().showMessage(_REATTACHING_NOTE)
+
+        def tell() -> None:
+            if client is self.client and client.reattaching and not self._closing:
+                self.video_notice.show_text(_REATTACHING_NOTE, stay=True)
+        asyncio.get_running_loop().call_later(_REATTACHING_NOTICE_S, tell)
+
+    def _on_media_reattached(self, client) -> None:
+        """The video goes on where the viewer is, or was going to."""
+        if client is not self.client or self._closing or client.session is None:
+            return
+        if self._transitioning:
+            # Still opening it (or already leaving it, when nothing is left
+            # to do then): the stream needs this seek, so ask again.
+            asyncio.get_running_loop().call_later(0.25, self._on_media_reattached, client)
+            return
+        self._clear_media_note()
+
+        async def go_on() -> None:
+            # Read here: the viewer can seek before this task starts.
+            target = self._pending_seek_s if self._pending_seek_s is not None else self._position_s
+            self.client_log.record("media_reattached", position=target)
+            await self._seek_to_seconds(target, announce=False, allow_cache=False)
+        asyncio.ensure_future(go_on())
+
+    def _clear_media_note(self) -> None:
+        if self.statusBar().currentMessage() == _REATTACHING_NOTE:
+            self.statusBar().clearMessage()
+        if self.video_notice.text() == _REATTACHING_NOTE:
+            self.video_notice.dismiss()
+
     def _fail_orphaned_session(self, lost) -> None:
         if (lost is not self.client or self._closing
                 or self._session_source in (None, "local")):
@@ -2212,13 +2332,14 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if lost is not self.client:
             return
         self.statusBar().showMessage("Connection to the server was lost; reconnecting…")
+        refused = False
         # After a resume the network can take a moment to come back.
         for delay in _RECONNECT_DELAYS_S:
             if delay:
                 await asyncio.sleep(delay)
             if lost is not self.client or self._closing:
                 return
-            client = RelayClient(lost.host, lost.port)
+            client = self._new_client(lost.host, lost.port)
             try:
                 # Bounded: a silent path would otherwise hold Stop or Play
                 # for the library's connection timeouts, three times over.
@@ -2227,14 +2348,20 @@ class MainWindow(DesktopFeatures, QMainWindow):
             except asyncio.CancelledError:
                 await client.close()
                 raise
-            except Exception:
+            except Exception as err:
                 await client.close()
+                refused = _pairing_required(err)
+                if refused:
+                    break
                 continue
             await lost.close()
             await self._adopt_connected_client(client, caps)
             return
         if lost is self.client:
             await self._connect()  # still set: this is the disconnect branch
+            if refused:
+                self._ask_to_pair()
+                return
             self.statusBar().showMessage(
                 "Lost the connection to the server. Connect again to continue.")
 
@@ -2255,17 +2382,48 @@ class MainWindow(DesktopFeatures, QMainWindow):
             self.host_edit.selectAll()
             self._error("Invalid server address", str(err))
             return
-        client = RelayClient(host, port)
+        client = self._new_client(host, port)
+        address = self.host_edit.text()
+        code = "" if self.pair_code_edit.isHidden() else self.pair_code_edit.text().strip()
+        saved = True
         try:
+            if code:
+                self.connect_btn.setEnabled(False)  # a code works only once
+                try:
+                    client.credential = await pair(
+                        client.base_url, code, f"{platform.node() or 'Desktop'} (desktop player)")
+                finally:
+                    self.connect_btn.setEnabled(True)
+                self._show_pairing(False)
+                try:
+                    self.credentials.set(host, port, client.credential)
+                except OSError as err:
+                    saved = False
+                    self.client_log.record("credential_not_saved", error=type(err).__name__)
             caps = await client.connect()
         except asyncio.CancelledError:
             await client.close()
             raise
+        except PairingError as err:
+            await client.close()
+            self.pair_code_edit.selectAll()
+            self.pair_code_edit.setFocus()
+            self.statusBar().showMessage(str(err), 10_000)
+            return
         except Exception as err:
             await client.close()
+            if _pairing_required(err):
+                # The answer of another server than the one entered by now
+                # must not ask for a code beside that one's address.
+                if self.host_edit.text() == address:
+                    self._ask_to_pair()
+                return
             self._error("Connection failed", f"Could not reach {host}:{port}\n{err}")
             return
         await self._adopt_connected_client(client, caps)
+        if not saved:
+            self.statusBar().showMessage(
+                "Paired until you close the player: the credential could not be saved.", 10_000)
 
     @asyncSlot("QModelIndex")
     async def on_file_activated(self, index) -> None:
@@ -2459,7 +2617,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
             # Nothing was allocated on a dead idle connection; open on a fresh one.
             await self._replace_lost_client(self.client)
         if self.client is None:  # teardown lost the connection and couldn't reconnect
-            self._error("Not connected", "Lost the connection to the upscale server.")
+            if self.pair_code_edit.isHidden():
+                self._error("Not connected", "Lost the connection to the upscale server.")
             return
         display_w, display_h = self._display_pixels()
         cfg = SessionConfig(
@@ -2576,6 +2735,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
                 self._error("Could not apply mpv settings", str(err))
         self._session_time_base = time_base
         self.player.client = self.client
+        self.player.source_credential = getattr(self.client, "credential", None)
         self.player.start(
             session,
             self.client.downlink_queue(),
@@ -2588,6 +2748,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         )
         self._awaiting_first_frame = True
         self._buffering = False
+        self._keep_up.restart()
         self._restart_accent = True
         self._accent_sample_due = True
         self.audio_delay.setValue(snapshot.audio_delay if snapshot else 0.0)
@@ -3058,6 +3219,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
             self._show_connection("disconnected", connected=False)
         self._session_source = "local"
         self._session_time_base = None
+        self.video_notice.dismiss()  # it spoke for the relay stream
         self._pending_seek_s = None
         self._seek_generation += 1
         self.fallback_btn.setEnabled(False)
@@ -3171,6 +3333,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self._pending_seek_s = target_s
         self._pending_seek_t = time.monotonic()
         self._stable_position = False
+        self._keep_up.restart()
         self._accent_sample_due = True
         self._show_position(target_s)
         self._update_loading()
@@ -3243,6 +3406,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if self._session_path:
             self.client_log.record("session_stop", position=self._position_s)
         self.player.stop()
+        self.video_notice.dismiss()
         self._pending_seek_s = None
         self._seek_generation += 1
         self._set_chapters([])
@@ -3301,13 +3465,14 @@ class MainWindow(DesktopFeatures, QMainWindow):
             # Whatever killed the control connection may still be in the way
             # (after a resume the network takes a moment to come back), and
             # nothing can cancel this task: retry briefly, each attempt bounded.
+            refused = False
             for delay in _RECONNECT_DELAYS_S if unconfirmed else (0.0,):
                 if delay:
                     await asyncio.sleep(delay)
                     if self._closing:
                         self.client = None
                         return
-                client = RelayClient(host, port)
+                client = self._new_client(host, port)
                 try:
                     connecting = client.connect()
                     if unconfirmed:
@@ -3315,12 +3480,17 @@ class MainWindow(DesktopFeatures, QMainWindow):
                     caps = await connecting
                     await self._adopt_connected_client(client, caps, after_session=not unconfirmed)
                     return
-                except Exception:
+                except Exception as err:
                     await client.close()
+                    refused = _pairing_required(err)
+                    if refused:
+                        break
             self.client = None
             self._remove_server_tab()
             self._show_connection("disconnected", connected=False)
-            if unconfirmed:
+            if refused:
+                self._ask_to_pair()
+            elif unconfirmed:
                 # The dead control connection was the network's doing.
                 self._update_idle_guidance()
                 self.statusBar().showMessage(

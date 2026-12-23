@@ -1,10 +1,13 @@
 # Desktop and Android feature parity
 
-Updated **2026-09-26** after the desktop parity implementation. Discovery,
+Updated **2026-12-21**: every desktop entry was rechecked against the code after
+v1.2.0. The Android column still describes the revision below. Discovery,
 history/resume, autoplay, sorting/restoration, subtitle/sync defaults, restart
-continuity, seek previews, and optional diagnostics/logging are now delivered.
-The remaining gaps include automatic recovery, recents, settings/history backup,
-fullscreen settings access, and actionable performance warnings.
+continuity, seek previews, optional diagnostics/logging, settings in
+fullscreen, playback through lost control and media connections, and the message
+that a stream does not keep up are delivered. The remaining gaps include
+reopening a video after its session was lost, recents, and settings/history
+backup.
 
 ## Scope and evidence
 
@@ -15,7 +18,9 @@ Compared the local checkouts at:
 | Desktop | `upscale-relay` | `d24c04c5e6874834b8d0a716f9e4a026d3554ea5` |
 | Android | `../upscale-relay-android` | `8bf834ebaef539e4787ee68fafe86d954de0c7cb` |
 
-The original comparison inspected clean working trees at those revisions.
+The original comparison inspected clean working trees at those revisions; the
+desktop revision is only its starting point, since the desktop entries are kept
+current.
 The completed-items section below describes the subsequent desktop working-tree
 implementation and its tests. Android evidence remains the original static
 review; no new Android device or network-failure tests were run. “Missing” means no
@@ -41,14 +46,14 @@ with the delivered features.
 | P1 — Remember subtitle defaults and the preferred subtitle | GUI subtitle defaults (`sid`) and ordered language preferences (`slang`) persist as player settings (QSettings; `mpv.conf` is not read). Current-file selection is session-only. **Intentional difference:** no additional persistent track-title preference; native language semantics are used. [Settings](../desktop_client/settings.py), [feature guide](DESKTOP_FEATURES.md). |
 | P2 — Preserve pause and track choices when applying playback settings | Serialized/coalesced model, quality, framing, and resize restarts retain cached position, pause intent (including changes during startup), metadata-based track choices, subtitles off, and delays. [State](../desktop_client/playback_state.py), [native playback tests](../tests/test_desktop_parity_playback.py). |
 | P3 — Remap selected tracks when numeric IDs change | Implemented as a dependency of P2: matching uses track type, language, title, codec, channel/default/forced metadata, and duplicate occurrence. Changed IDs, duplicate tracks, type separation, and missing candidates are tested. [Matching](../desktop_client/playback_state.py), [tests](../tests/test_desktop_state.py). |
-| P4 — GUI controls for display-resample sync and interpolation | The settings dock exposes video sync, interpolation, and tscale as player settings applied to mpv at runtime; GUI changes wait for stable playback. [Settings](../desktop_client/settings.py), [tests](../tests/test_desktop_features_gui.py). |
-| P6 — Show the proposed seek time during scrubbing; provide short-seek buttons | Scrubbing shows the proposed timestamp/delta, commits once on release, and supports cancellation without a seek. Explicit ±10-second buttons share the bounded relay/local seek path. Chapter markers and keyboard controls remain. [GUI tests](../tests/test_desktop_features_gui.py). |
+| P4 — GUI controls for display-resample sync and interpolation | The settings sheet exposes video sync, interpolation, and tscale as player settings applied to mpv at runtime; GUI changes wait for stable playback. [Settings](../desktop_client/settings.py), [tests](../tests/test_desktop_features_gui.py). |
+| P6 — Show the proposed seek time during scrubbing; provide short-seek buttons | Scrubbing shows the proposed timestamp/delta, commits once on release, and supports cancellation without a seek. Skip buttons with a configurable step (85 seconds by default) share the bounded relay/local seek path. Chapter markers and keyboard controls remain. [GUI tests](../tests/test_desktop_features_gui.py). |
 | D2 — Opt-in diagnostic file logging from settings | Opt-in timestamped Documents logs retain ten files, roll by size, use a bounded asynchronous queue, redact URLs/tokens before queuing, and record lifecycle, ten-second telemetry, mpv warnings/errors, and chained exception handlers. [Logger](../desktop_client/diagnostics.py), [tests](../tests/test_desktop_logging.py). |
 | D3 — Toggle application diagnostics independently of playback controls | Diagnostic display is an independent persisted toggle, off by default, and hides only the label. Pacing, history, metrics, and enabled logging continue. Real passthrough tests assert buffer reporting with diagnostics hidden. [Native tests](../tests/test_desktop_parity_playback.py). |
 
 The Linux checks include pure policy tests, Qt GUI tests, real headless libmpv
 passthrough, and **native Wayland passthrough for both local and server sources**.
-The full CPU-profile suite passed: **344 passed, 4 skipped**. The native checks
+The full CPU-profile suite passed on 2026-09-26: **344 passed, 4 skipped**. The native checks
 cover saved resume, paused restart, seek, reopening, and natural completion
 into autoplay. Windows native smoke was not run on this Linux host. See the
 [desktop guide](DESKTOP_FEATURES.md#verification-and-test-isolation) for commands
@@ -61,8 +66,8 @@ The sections below list only remaining gaps and intentional platform differences
 
 | ID / feature | Android implementation | Desktop gap and evidence |
 |---|---|---|
-| C2 — Automatic reconnect and playback resume | Classifies recoverable failures, retries with exponential backoff, reopens the same local/server source at its captured position, and exposes recovery status, cancellation, and local fallback. The policy allows up to six attempts, with a 60-second eligibility budget and delays capped at eight seconds. It also reconnects the library while browsing and reacts to restored connectivity/foregrounding. [Recovery flow][a-recovery], [policy][a-reconnect-policy], [recovery UI][a-recovery-ui]. | **Missing as a recovery workflow.** Desktop failure handling shows an error and tears down playback, clearing its source and position. Teardown may make one fresh control connection, but does not resume the video or run a retry policy. The existing “Auto connect” setting only acts on launch. [Failure/teardown][d-teardown], [startup auto-connect][d-startup]. Local fallback exists during an active local-source session, but is disabled by failure teardown; Android keeps it available from recovery/error UI. |
-| C3 — Detect a live connection that has stopped producing playable media | Uses WebSocket pings, a startup/seek watchdog that fails after 60 seconds without playable media or advancing subtitle-index progress, and a playback watchdog for 15 seconds without incoming bytes while the player is starved. These feed the recovery/error flow. [Control configuration][a-control], [startup/seek watchdog][a-seek-watchdog], [playback watchdog][a-watchdogs]. | **Partial.** Desktop has request/open timeouts and progress callbacks. It waits for `seek_ready`, but does not then impose an equivalent deadline for playable media. Its downlink socket becomes blocking without a read timeout, and the player can wait on its queue indefinitely. No explicit WebSocket heartbeat is configured. A healthy user pause must remain exempt from any future watchdog. [Control/requests][d-control], [receiver][d-receiver], [seek][d-seek], [consumer][d-consumer]. |
+| C2 — Automatic reconnect and playback resume | Classifies recoverable failures, retries with exponential backoff, reopens the same local/server source at its captured position, and exposes recovery status, cancellation, and local fallback. The policy allows up to six attempts, with a 60-second eligibility budget and delays capped at eight seconds. It also reconnects the library while browsing and reacts to restored connectivity/foregrounding. [Recovery flow][a-recovery], [policy][a-reconnect-policy], [recovery UI][a-recovery-ui]. | **Partial.** With a server that offers session resume, a session outlives a lost control connection: playback goes on from what is buffered while the client reconnects with backoff, and it takes the session over again if it gets through before the server gives it up ([protocol §1.2](PROTOCOL.md)). A lost media connection is replaced in the same way for up to 60 seconds, and the video goes on at the position on screen ([protocol §1.3](PROTOCOL.md)). When the connection is lost while nothing plays, the client tries to reconnect three times; after that the user has to connect again. What is missing is everything after that: when the session itself is gone (a restarted server) or could not be resumed, playback ends with an error, nothing reopens the video at its saved position, and “Play locally” is no longer offered. [Resume][d-control], [connection loss, failure and teardown][d-teardown]. |
+| C3 — Detect a live connection that has stopped producing playable media | Uses WebSocket pings, a startup/seek watchdog that fails after 60 seconds without playable media or advancing subtitle-index progress, and a playback watchdog for 15 seconds without incoming bytes while the player is starved. These feed the recovery/error flow. [Control configuration][a-control], [startup/seek watchdog][a-seek-watchdog], [playback watchdog][a-watchdogs]. | **Delivered.** Both ends ping a control WebSocket that has been silent for 20 seconds, and a missed pong starts the recovery above. Requests and opening have timeouts and progress callbacks. When the player has run dry and is not paused, 15 seconds without media bytes or seek progress (60 before a session's first video) start the replacement of the media connections above; silence on the new ones too ends playback with an error. Against a server without `media_reattach` the player still waits. [Control/requests][d-control], [receiver][d-receiver], [seek][d-seek], [consumer][d-consumer]. |
 | C4 — Repair a large A/V synchronization gap automatically | In steady playback, a residual A/V error of at least two seconds can trigger a new epoch at the audio position, with a cooldown. This addresses gaps after Android Surface/background transitions and uses residual synchronization error so deliberate audio delay is not treated as a fault. [Watchdogs][a-watchdogs]. | **Missing as application-level recovery.** Desktop displays drift and relies on mpv's normal synchronization; it has no comparable corrective relay seek. [Stats loop][d-stats]. This is a robustness difference, not evidence that desktop needs Android's exact thresholds or suffers the same Surface problem. |
 
 ## Library, history, and preferences
@@ -73,18 +78,12 @@ The sections below list only remaining gaps and intentional platform differences
 | L6 — Export/import settings and history | Provides human-readable JSON backup of connection and playback preferences, recents, and watch history. Import validates data, preserves existing values for absent fields, and reports status. [Backup UI][a-backup-ui], [codec][a-backup-codec]. | **Missing.** Desktop has QSettings persistence but no application export/import commands or portable backup format. [Settings][d-settings], [window controls][d-window]. Copying a platform-specific settings file manually is not the same workflow. |
 | L7 — Preview the selected server file before starting playback | Shows the selected filename plus configured model, quality, framing, and resize filter, with an explicit Play action. [Library detail][a-library-detail]. | **Missing as a browse view.** Desktop's server tree displays names/icons and starts files on double-click; there is no corresponding selection detail panel. [Server tab][d-server-tab], [file activation][d-open]. This Android panel is a selection summary, not a metadata database or thumbnail feature. |
 
-## Player behavior and controls
-
-| ID / feature | Android implementation | Desktop gap and evidence |
-|---|---|---|
-| P5 — Change model/quality/filter without leaving fullscreen | The immersive player includes Model and Playback settings actions. [Player controls][a-player-chrome]. | **Partial.** Desktop supports these settings in windowed playback, but fullscreen hides both the toolbar toggle and the settings dock. The revealed transport overlay contains tracks, chapters, volume, and playback controls, but no settings opener. [Fullscreen transition][d-fullscreen], [transport construction][d-transport]. |
-
 ## Diagnostics and visible feedback
 
 | ID / feature | Android implementation | Desktop gap and evidence |
 |---|---|---|
-| D1 — Actionable performance warnings | Shows dismissible warnings after repeated rebuffers or sustained decoder drops, suggesting a smaller model or lower-bandwidth quality. [Detection][a-watchdogs], [warning UI][a-player-screen]. | **Missing.** Desktop reports buffering, cache, throughput, decoder, drift, and dropped-frame values, but does not turn sustained problems into these warnings or suggestions. [Stats loop][d-stats], [buffering handler][d-position]. Android's server warning is a rebuffer heuristic, not proof that inference rather than network throughput is the bottleneck. |
-| D4 — Keep loading/seek/buffering progress visible in immersive playback | Renders preparation, seek progress, buffering, and recovery overlays outside the auto-hidden controls. Short waits use a delayed overlay to avoid flashes. [Player screen][a-player-screen], [loading overlay][a-loading-ui]. | **Partial.** Desktop already has an opening indicator and handles server opening/seek/subtitle-index progress. Seek and buffering messages are placed in the status bar, which fullscreen hides; there is no equivalent relay overlay on the fullscreen video. [Progress handlers][d-progress], [buffering handler][d-position], [fullscreen][d-fullscreen]. Ordinary progress support is therefore not missing. |
+| D1 — Actionable performance warnings | Shows dismissible warnings after repeated rebuffers or sustained decoder drops, suggesting a smaller model or lower-bandwidth quality. [Detection][a-watchdogs], [warning UI][a-player-screen]. | **Delivered for the stream, by design without a warning to dismiss.** When video keeps arriving slower than it plays, or playback keeps rebuffering, a short message over the video suggests a smaller model, a lower quality or a look at the connection, once per video, and goes away by itself. [Detection](../desktop_client/keep_up.py). Sustained decoder drops have no message; the diagnostics show them. Neither client can tell inference from network throughput as the bottleneck. |
+| D4 — Keep loading/seek/buffering progress visible in immersive playback | Renders preparation, seek progress, buffering, and recovery overlays outside the auto-hidden controls. Short waits use a delayed overlay to avoid flashes. [Player screen][a-player-screen], [loading overlay][a-loading-ui]. | **Partial.** A busy ring over the video covers the first frame, seeks and rebuffering, in fullscreen and on the HDR surface too. The text stays in the top bar, which fullscreen hides: how long a seek or the subtitle index has been running, and the notice that the client is reconnecting. [Loading ring][d-progress], [buffering handler][d-position], [fullscreen][d-fullscreen]. |
 
 ## Android features requiring a desktop-specific design
 
@@ -105,21 +104,21 @@ The following should **not** be counted as desktop omissions:
 | Capability | Evidence / qualification |
 |---|---|
 | Local and server-library relay playback, paginated server browsing | Desktop implements both source paths and “Load more.” [Server browsing][d-server-tab], [session start][d-session-start]. Android SAF is its platform's file-access mechanism, not a missing desktop filesystem capability. |
-| Model selection, HEVC quality ladder, fit/cover, resize filter, debanding | Already exposed by desktop, including active-session restarts. P2 and P4 are delivered above; fullscreen access (P5) remains. [Settings panel][d-settings-panel], [settings handlers][d-settings-restart]. |
+| Model selection, HEVC quality ladder, fit/cover, resize filter, debanding | Already exposed by desktop, including active-session restarts. P2 and P4 are delivered above, and P5 with the settings button in the fullscreen control bar. [Settings panel][d-settings-panel], [settings handlers][d-settings-restart]. |
 | Play/pause, volume/mute, seeking, chapters, audio/subtitle selection and delays | Already implemented in desktop. Different icons, keyboard aliases, or screen layouts do not make the underlying controls absent. [Transport][d-transport], [player methods][d-track-selection]. |
 | Muxed server audio/subtitles and verified cached fonts | Implemented on both. Desktop negotiates capabilities, honors confirmed fallback, and prepares fonts before player loading. [Desktop startup][d-session-start], [Android current architecture][a-readme]. |
 | Local fallback | Desktop can switch an active uplink session to the original file at its current position, preserving pause intent. C2 describes the narrower gap in availability after failure. [Fallback][d-fallback]. |
 | Fullscreen with auto-hidden controls, system theme adoption, keeping the display awake | Desktop already has fullscreen overlays, palette/theme handling, and Linux idle inhibition. [Fullscreen][d-fullscreen], [theme][d-theme], [idle inhibition][d-idle]. Android's adaptive phone layouts are platform presentation, not evidence these desktop capabilities are absent. |
-| Direct SMB browsing/credential storage, shared-mount mapping, pairing, TLS | These remain deferred in the Android roadmap as well; they are not Android-to-desktop parity gaps. OS-mounted shares already work through desktop file access. [Android remaining work][a-roadmap], [protocol security status](PROTOCOL.md#7-security-status). |
+| Direct SMB browsing/credential storage, shared-mount mapping, TLS | These remain deferred in the Android roadmap as well; they are not Android-to-desktop parity gaps. OS-mounted shares already work through desktop file access. [Android remaining work][a-roadmap], [protocol security status](PROTOCOL.md#7-security-status). |
+| Pairing | Desktop only, for servers that require it (`relay-server --require-pairing`, off by default). [Pairing](PROTOCOL.md#71-pairing). |
 | FFV1 | Desktop supports it. Android deliberately omits it and supports the HEVC tiers. [Android README][a-readme]. |
 
 ## Interpretation and follow-up
 
-Remaining application work is C2–C4 (recovery and watchdogs), L2/L6/L7
-(recents, backups, and browse detail), P5 (fullscreen settings access), and
-D1/D4 (actionable performance warnings and immersive progress). The platform
-features O1–O4 still need desktop-specific product decisions. There is no new
-protocol version or automatic network-recovery policy in this implementation.
+Remaining application work is C2 and C4 (recovery), L2/L6/L7
+(recents, backups, and browse detail), and
+D4 (progress text in fullscreen). The platform features O1–O4 still need
+desktop-specific product decisions.
 
 Useful existing regression specifications include Android's
 [reconnect-policy tests][a-reconnect-tests], [seek-progress tests][a-seek-tests],
@@ -195,7 +194,6 @@ verification is recorded in the delivered-items section above.
 [a-player-tests]: https://github.com/brpjerry/upscale-relay-android/blob/8bf834ebaef539e4787ee68fafe86d954de0c7cb/player-mpv/src/test/kotlin/org/upscalerelay/player/mpv/MpvPlayerEngineTest.kt#L43
 [a-video-sync-ui]: https://github.com/brpjerry/upscale-relay-android/blob/8bf834ebaef539e4787ee68fafe86d954de0c7cb/app/src/main/kotlin/org/upscalerelay/android/RelayApp.kt#L1196
 [a-video-sync]: https://github.com/brpjerry/upscale-relay-android/blob/8bf834ebaef539e4787ee68fafe86d954de0c7cb/player-mpv/src/main/kotlin/org/upscalerelay/player/mpv/MpvPlayerEngine.kt#L187
-[a-player-chrome]: https://github.com/brpjerry/upscale-relay-android/blob/8bf834ebaef539e4787ee68fafe86d954de0c7cb/app/src/main/kotlin/org/upscalerelay/android/RelayApp.kt#L1613
 [a-seek-ui]: https://github.com/brpjerry/upscale-relay-android/blob/8bf834ebaef539e4787ee68fafe86d954de0c7cb/app/src/main/kotlin/org/upscalerelay/android/RelayApp.kt#L1829
 [a-player-screen]: https://github.com/brpjerry/upscale-relay-android/blob/8bf834ebaef539e4787ee68fafe86d954de0c7cb/app/src/main/kotlin/org/upscalerelay/android/RelayApp.kt#L1281
 [a-logger]: https://github.com/brpjerry/upscale-relay-android/blob/8bf834ebaef539e4787ee68fafe86d954de0c7cb/app/src/main/kotlin/org/upscalerelay/android/FileLogger.kt

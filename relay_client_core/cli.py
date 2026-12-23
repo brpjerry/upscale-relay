@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 from contextlib import ExitStack
 import asyncio
+import platform
 import sys
 import tempfile
 import time
@@ -23,7 +24,8 @@ import av
 from relay_protocol import NO_TS, parse_buffer_target_ms
 from relay_protocol.video import RESIZE_ALGORITHMS
 
-from .client import DisplayTarget, RelayClient, SessionConfig
+from .client import DisplayTarget, RelayClient, ServerError, SessionConfig
+from .pairing import CredentialStore, PairingError, pair
 
 
 class PlaybackSim:
@@ -81,8 +83,27 @@ class PlaybackSim:
 async def run(args) -> int:
     client = RelayClient(args.host, args.port)
     try:
+        credentials = CredentialStore()
+        if args.pair:
+            try:
+                credential = await pair(client.base_url, args.pair, f"{platform.node()} (relay-client)")
+            except (PairingError, ConnectionError) as error:
+                print(f"relay-client: {error}", file=sys.stderr)
+                return 1
+            try:
+                credentials.set(args.host, args.port, credential)
+            except OSError as error:
+                print(f"relay-client: paired for this run only, because the credential could "
+                      f"not be saved: {error}", file=sys.stderr)
+        client.credential = credentials.get(args.host, args.port)
         with ExitStack() as resources:
             return await _run_session(args, client, resources)
+    except ServerError as error:
+        if error.code != "pairing_required":
+            raise
+        print("relay-client: this server only lets in paired devices. Have it show a code "
+              "(relay-server --pair), then add --pair CODE.", file=sys.stderr)
+        return 1
     finally:
         await client.teardown()
 
@@ -254,6 +275,11 @@ def main() -> None:
     parser.add_argument("file")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8590)
+    parser.add_argument(
+        "--pair", metavar="CODE",
+        help="pair with the server first, using the six digits it shows (relay-server "
+             "--pair), without the space; later runs, and relay-desktop, need no code",
+    )
     parser.add_argument("--model", default="passthrough")
     parser.add_argument("--tier", default="lossless-hevc")
     parser.add_argument("--display", default="1920x1080")

@@ -1,4 +1,4 @@
-# AGENTS.md — video-upscale-relay
+# AGENTS.md — upscale-relay
 
 Client plays local or server-library video; a GPU server upscales each frame
 through single `.onnx` models or `.multi.json` chains; the encoded stream
@@ -93,12 +93,15 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   by default; destabilizes seeks), `--no-hwdec`, `--mpv-scripts` (off by
   default; LuaJIT scripts destabilize stream reloads), `--headless`,
   `--settings-scope <name>`, `--input-conf`, `--log-root`, `--no-discovery`.
-- **Server CLI flags:** `--models-dir`, `--port`, `--ep`, `--library`
-  (repeatable), `--resize-algorithm`, `--lossless-hevc-profile`,
-  `--seek-discard-max-s S` (keyframe-accurate escape hatch), `--ffmpeg PATH`
+- **Server CLI flags:** `--models-dir`, `--port`, `--listen` (repeatable; both
+  ports), `--ep`, `--library` (repeatable), `--resize-algorithm`, `--lossless-hevc-profile`,
+  `--seek-discard-max-s S` (keyframe-accurate escape hatch),
+  `--reuse-held-frames` (off by default, `held_frames.py`), `--ffmpeg PATH`
   (default `$RELAY_FFMPEG`, else `ffmpeg` on PATH; probes Vulkan `libplacebo`
   at startup before advertising `capabilities.display_mapping`),
-  `--no-display-mapping`, `--no-mdns`, `--install-nvidia-runtime` (Linux).
+  `--no-display-mapping`, `--no-mdns`, `--install-nvidia-runtime` (Linux),
+  `--require-pairing` (off by default, PROTOCOL §7.1), and the one-shot
+  `--pair`, `--paired-devices`, `--revoke ID` (`relay_server/pairing.py`).
 - **Env flags:** `RELAY_NVDEC=1` (server hw source decode — off by default,
   crashes concurrently with NVENC), `RELAY_HDR_SURFACE=force|off`,
   `RELAY_HDR_WINDOWS=1`, `RELAY_HWDEC=<mpv hwdec>` (e.g. `auto-copy-safe`,
@@ -306,10 +309,22 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   teardown is recorded and pass it to `wait_session_released(resume_token=...)`
   to resume and tear them down first. A WS handler superseded by resume
   (`session.ws is not ws`) must leave the session untouched.
+- **Lost media connections** (PROTOCOL §1.3): `RelayClient` replaces them and
+  then calls `on_media_reattached`, which must seek: a replacement carries only
+  epochs newer than the interrupted one, in both directions.
+- **Pairing:** a new HTTP route is covered by `RelayServer._only_paired` without
+  doing anything; never log a pairing code or a credential. Clients make a
+  `RelayClient` for a server with that address's `CredentialStore` entry as its
+  `credential` (`MainWindow._new_client`).
 - **Auto:** a valid `<models-dir>/auto.json` (`upscale_cli/auto_config.py`)
   adds `Auto` as the first `capabilities.models` entry (no `scale_factor`)
   and reserves the name; `Pipeline(auto=AutoPreset)` picks and display-trims
   the chain; `/status` shows `pipeline.auto`. Read once at startup.
+- **Held frames** (`--reuse-held-frames`): the decode thread compares with the
+  frame last given to the model, never with the previous one, so that slow drift
+  cannot add up. A repeat re-encodes the finished encoder frame (`_last_out`),
+  not the leased `shm_out` slot, which is long back in the ring. Both ends reset
+  on `_FlushCmd`.
 - **Resolution guards:** Single models and `.multi.json` stages enforce
   manifest `max_height` (with 16:9-derived `max_width`; default `2159` for >1x,
   uncapped for 1x). When all stages skip, the server runs passthrough with no
@@ -317,8 +332,9 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
 - **Benchmarking & repro:** Reproduce any playback bug on `passthrough` first
   (GPU or Wi-Fi starvation mimics client frame-drop bugs; tells are `/status`
   `sessions[].pipeline.fps` below source rate and mpv `cache` draining toward
-  zero; note the desktop client has no "server is not keeping up" banner yet —
-  that is Android-only). TRT engine caches live in `<models-dir>/.trt_cache`.
+  zero; the desktop client says so once per video, `not_keeping_up` in its log,
+  `desktop_client/keep_up.py`). TRT engine caches live in
+  `<models-dir>/.trt_cache`.
 
 ## Known Limitations
 

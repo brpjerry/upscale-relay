@@ -26,6 +26,7 @@ from ports import free_port_pair
 from qt_helpers import playback_loop, run_slot
 
 
+# Bugs caught: 0, False positives: 1
 @pytest.mark.parametrize("source", ["uplink", "server_file"])
 @pytest.mark.parametrize("demuxer", ["default", "lavf"])
 def test_passthrough_resume_restart_seek_reopen_and_autoplay(tmp_path, monkeypatch, source, demuxer):
@@ -79,7 +80,9 @@ def test_passthrough_resume_restart_seek_reopen_and_autoplay(tmp_path, monkeypat
             await wait_for(lambda: window._position_s >= 12 and window._pending_seek_s is None)
             assert positions and min(positions) >= 11.5
             assert window.player_status.isHidden()
-            assert window.client.buffered_ms > 0  # diagnostics visibility never disables pacing
+            # Diagnostics visibility never disables pacing. The level is
+            # sampled, and can still be 0 right after the seek.
+            await wait_for(lambda: window.client.buffered_ms > 0)
             await run_slot(window.on_play_pause)
             before = window._position_s
             window.audio_delay.setValue(0.2)

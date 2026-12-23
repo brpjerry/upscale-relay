@@ -12,6 +12,17 @@ manually entered address. Manual host/port entry remains available when multicas
 is unavailable. The server advertises by default; `relay-server --no-mdns`
 disables advertisement. `relay-desktop --no-discovery` disables browsing.
 
+A server can require pairing (`relay-server --require-pairing`, off by default).
+**Connect** then shows a field for a pairing code beside the address. Have the
+server show one (`relay-server --pair`), enter it and press **Pair**. That is
+needed once per server address. The credential is kept in
+`~/.local/state/upscale-relay/server-credentials.json` (or under
+`$XDG_STATE_HOME`), which only you can read. On Windows it is in
+`%LOCALAPPDATA%\upscale-relay`, with that folder's permissions. It is sent only to
+the address it was made at. `relay-client --pair CODE` does the same, and
+both use the same file. If the server revokes this computer, it asks again. The
+connection is not encrypted: see [Security status](PROTOCOL.md#7-security-status).
+
 ## History, resume, and autoplay
 
 Stable playback progress is saved every five seconds and before stop, source
@@ -54,10 +65,38 @@ loads ancestors before descendants and at most ten pages per directory. Removed
 paths fall back to the nearest available ancestor. Without library capability,
 Local remains usable. The local root directory continues to be remembered.
 
+## When the server does not keep up
+
+If video keeps arriving slower than it plays, a line over the top of the video
+says so and suggests a smaller model or a lower stream quality, or a look at the
+connection if neither is possible. It leaves by itself after eight seconds,
+takes no click or key, and appears once per video until the player is closed. It
+waits for a problem that lasts: three 10-second stretches in a row in which less
+than 95% of the video that playback needs arrived, with playback waiting for
+data at least once, or three interruptions spread over at least 20 seconds
+within 90. The first 15 seconds after opening or seeking do not count, nor does
+a single network interruption, a pause, or a lost connection to the server. The
+cause can be the model or the network.
+
+## When a connection to the server is lost
+
+Playback goes on from what is buffered while the player reconnects by itself, to
+the control connection and to the ones that carry the video. After losing the
+latter the video continues at the position on screen, with the short wait of a
+seek, and a line over the video says so if reconnecting takes more than a
+second. If the video connection stays away for 60 seconds while the control
+connection is there, playback ends with an error. The position is saved as after
+any other end: opening the video again resumes there by the rules for resuming.
+A video connection that stays open but brings nothing for 15 seconds, while the
+player waits for it, is replaced in the same way. With a server older than this
+feature a lost connection ends playback at once, as before.
+
 ## Playback settings and mpv options
 
 The scrollable settings dock separates Streaming, Video timing, Subtitles,
-Controls, Library, Appearance, and Diagnostics. Model, stream quality, framing, and resize-filter changes restart
+Controls, Library, Appearance, and Diagnostics. It opens from the top bar, and
+in fullscreen from the control bar, over the video. Model, stream quality,
+framing, and resize-filter changes restart
 at the cached playback position while preserving pause intent, audio/subtitle
 choices (including subtitles off), and delays. Rapid changes coalesce; new user
 actions supersede older startup work. Track choices are remapped using type,
@@ -149,9 +188,10 @@ as absolute timestamps, buffering, stream timeout, and the hardware decode
 mode are application-controlled.
 
 Scrubbing displays the proposed timestamp and signed delta. Release commits one
-seek; Escape or loss of slider focus cancels it. The **−10 s / +10 s** buttons,
-keyboard seeking, and chapter markers use the same bounded seek path. Proposed
-timestamps do not replace actual playback progress in history.
+seek; Escape or loss of slider focus cancels it. The two skip buttons move by
+the **Skip amount** in the settings, 85 seconds by default. They, keyboard
+seeking, and chapter markers use the same bounded seek path. Proposed timestamps
+do not replace actual playback progress in history.
 
 ## Diagnostics and logs
 
@@ -200,5 +240,6 @@ The full Linux suite passed on 2026-09-26: **344 passed, 4 skipped**, using
 Wayland and headless passthrough checks also passed for both sources. This is not
 a new GPU throughput benchmark. Windows playback smoke still needs a Windows
 machine with the documented libmpv DLL; it was not run on this Linux host.
-Automatic network recovery, actionable performance warnings, fullscreen settings
-access, recents, and backups remain outside these changes.
+Actionable performance warnings, recents, and backups
+remain outside these changes; the
+[comparison with Android](DESKTOP_ANDROID_PARITY.md) lists what is still open.
