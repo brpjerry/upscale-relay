@@ -1259,7 +1259,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
 
     def _controls_top(self) -> int:
         """Top of the control bar's resting place, in root coordinates."""
-        if self._controls_overlay:
+        if self._controls_overlay or self._controls_dock_h is not None:  # or on its way back
             return self._root.height() - self.controls_panel.height()
         return self.controls_panel.y()
 
@@ -1268,7 +1268,10 @@ class MainWindow(DesktopFeatures, QMainWindow):
             # Opened or closed in fullscreen: leaving it keeps the sheet that way.
             self._settings_visible_before_fullscreen = visible
         if visible:
+            self.tracks_btn.setChecked(False)  # the sheet would cover the track card
             self._settings_reveal.show(self._settings_geometry())
+            if self._controls_overlay:
+                self._reveal_controls()  # the button can be pressed while the bar slides away
         else:
             self._settings_reveal.hide()
             if self._controls_overlay:
@@ -1575,8 +1578,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
             self._show_player_cursor()
             self.player.setFocus()  # keys (Space/F/arrows) go to the video
         else:
-            self.playback_settings.setVisible(self._settings_visible_before_fullscreen)
             self._exit_overlay_controls()
+            self.playback_settings.setVisible(self._settings_visible_before_fullscreen)
             if self._was_maximized:
                 self.showMaximized()
             else:
@@ -1598,7 +1601,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
             if self._info_reveal.shown:
                 self._hide_info_panel()
                 return
-            if self.playback_settings.isVisible():
+            if self._settings_reveal.shown:
                 self._set_settings_visible(False)
                 return
             if self.isFullScreen():
