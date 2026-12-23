@@ -1,4 +1,4 @@
-# AGENTS.md — video-upscale-relay
+# AGENTS.md — upscale-relay
 
 Client plays local or server-library video; a GPU server upscales each frame
 through single `.onnx` models or `.multi.json` chains; the encoded stream

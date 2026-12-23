@@ -1,15 +1,24 @@
 # NVENC session teardown and encoder admission
 
-Status: implemented in source and deterministic tests; Windows/NVENC live
-cycle verification pending
+Status: implemented and covered by deterministic tests; cycles verified on Linux
+with CPU encoders (2026-12-21); the same cycles with NVENC are still open
 
 Implemented on 2026-08-18: synchronous/idempotent pipeline close with one
 deadline, finish-owner mux/stream cleanup, inference-owner ordering, late-open
 reaping, post-cleanup `closed` acknowledgement, client barrier waiting and UI
 warning, cached successful probes, and diagnostic probe failures. Failed
 native teardown is retained in `/status` as restart-required and blocks new
-session admission. The live 20-cycle Windows gate below remains required
-before this is considered hardware-accepted.
+session admission.
+
+The server has since moved from Windows to Arch Linux, so the Windows check no
+longer applies. On 2026-12-21 a separate server on Linux, without a GPU, ran 20
+immediate open/play/teardown cycles with `passthrough`, two files, and
+`lossless-hevc` (libx265) alternating with `lossless-ffv1`. Every teardown was
+acknowledged with `closed` within 10 ms, every close log said all workers had
+stopped, and `/status` listed no session and no native teardown error after each
+cycle. That proves the ordering on Linux, not the release of NVENC contexts: the
+run below, on the server with its GPU, remains required before this is considered
+hardware-accepted.
 
 ## Problem
 
@@ -215,13 +224,11 @@ Add deterministic tests using fakes rather than requiring NVENC:
   acknowledgement.
 - Encoder-probe errors retain the original PyAV/FFmpeg reason.
 
-Do not run a local server for verification. Local checks are limited to static
-compilation and deterministic unit-level logic if permitted; playback and
-encoder validation use the existing Windows server.
+Validating the encoder itself needs a server with an NVIDIA GPU.
 
 ## Live-server verification
 
-After deploying the fix and restarting the Windows server:
+On the server with its NVIDIA GPU (originally written for the Windows server):
 
 1. Confirm a baseline server-library playback with `passthrough` and
    `hevc-qp6`.

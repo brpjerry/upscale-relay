@@ -104,23 +104,14 @@ decode completely.
 
 ## 2. Get the code onto the laptop
 
-Clone or pull the repository normally. To copy an existing working tree from
-the Windows machine instead, exclude Windows/server-local artifacts:
-
 ```bash
-rsync -av --exclude '.venv*' --exclude 'mpv-dev' --exclude 'models' \
-      --exclude '*.mkv' --exclude '__pycache__' \
-      user@windows-box:/c/Users/b580v/Documents/CC/video-upscale-relay/ \
-      ~/video-upscale-relay/
+git clone https://github.com/brpjerry/upscale-relay.git ~/upscale-relay
 ```
-
-(or zip the directory minus those folders and copy it any way you like —
-`models/`, `mpv-dev/`, and the venvs are server/Windows-only).
 
 ## 3. Install
 
 ```bash
-cd ~/video-upscale-relay
+cd ~/upscale-relay
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[gui]"

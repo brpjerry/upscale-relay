@@ -1,4 +1,4 @@
-# CLAUDE.md — video-upscale-relay
+# CLAUDE.md — upscale-relay
 
 Client plays local or server-library video; a GPU server upscales each frame
 through single `.onnx` models or `.multi.json` chains; the encoded stream

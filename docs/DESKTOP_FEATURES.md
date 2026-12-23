@@ -149,9 +149,10 @@ as absolute timestamps, buffering, stream timeout, and the hardware decode
 mode are application-controlled.
 
 Scrubbing displays the proposed timestamp and signed delta. Release commits one
-seek; Escape or loss of slider focus cancels it. The **−10 s / +10 s** buttons,
-keyboard seeking, and chapter markers use the same bounded seek path. Proposed
-timestamps do not replace actual playback progress in history.
+seek; Escape or loss of slider focus cancels it. The two skip buttons move by
+the **Skip amount** in the settings, 85 seconds by default. They, keyboard
+seeking, and chapter markers use the same bounded seek path. Proposed timestamps
+do not replace actual playback progress in history.
 
 ## Diagnostics and logs
 
@@ -200,5 +201,6 @@ The full Linux suite passed on 2026-09-26: **344 passed, 4 skipped**, using
 Wayland and headless passthrough checks also passed for both sources. This is not
 a new GPU throughput benchmark. Windows playback smoke still needs a Windows
 machine with the documented libmpv DLL; it was not run on this Linux host.
-Automatic network recovery, actionable performance warnings, fullscreen settings
-access, recents, and backups remain outside these changes.
+Actionable performance warnings, fullscreen settings access, recents, and backups
+remain outside these changes; the
+[comparison with Android](DESKTOP_ANDROID_PARITY.md) lists what is still open.
