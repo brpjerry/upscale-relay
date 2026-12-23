@@ -155,8 +155,9 @@ async def _run_session(args, client, epoch_file, resources: ExitStack) -> int:
     await client.attach_media()
     sim = PlaybackSim(client.track.time_base)
 
-    # The downlink is a self-describing container stream (docs/PROTOCOL.md
-    # §3.2): each epoch's goes to mpv, --save and the --decode spool as it is.
+    # Each epoch of the downlink is a self-describing container stream
+    # (docs/PROTOCOL.md §3.2), which mpv, --save and the --decode spool take
+    # as it is.
     mpv_proc = None
     if args.mpv:
         mpv_proc = await asyncio.create_subprocess_exec(

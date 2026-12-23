@@ -138,7 +138,7 @@ def test_decode_counts_the_frames_after_the_session_is_closed(tmp_path, monkeypa
 
         monkeypatch.setattr(cli, "av", SimpleNamespace(open=counting))
         try:
-            return await cli.run(args)
+            return await asyncio.wait_for(cli.run(args), 15)
         finally:
             await server.stop()
 
