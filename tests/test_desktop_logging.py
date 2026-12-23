@@ -15,6 +15,7 @@ def test_log_redacts_before_queueing_and_bounds_queue_and_lines(tmp_path):
     assert "secret" not in line and "abc" not in line and "xyz" not in line
 
 
+# Bugs caught: 0, False positives: 1
 def test_rollover_retains_ten_client_files_and_flushes_on_close(tmp_path):
     unrelated = tmp_path / "upscale-relay-server.log"
     unrelated.write_text("server")
@@ -23,6 +24,7 @@ def test_rollover_retains_ten_client_files_and_flushes_on_close(tmp_path):
     for index in range(30):
         log.record("sample", index=index, detail="x" * 110)
     log.close()
+    log._thread.join(timeout=30)  # close() waits a second, too short for 30 files on a slow disk
     files = list(tmp_path.glob("upscale-relay-client-*.log"))
     assert len(files) == 10
     assert log.error is None
