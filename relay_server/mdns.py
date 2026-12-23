@@ -11,7 +11,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import socket
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 
 log = logging.getLogger("relay.mdns")
 
@@ -38,12 +38,12 @@ def primary_ipv4() -> str | None:
         return None
 
 
-def _on_every_interface(listen: Iterable[str]) -> bool:
+def _on_every_interface(listen: Collection[str]) -> bool:
     """For IPv4: a server at "::" takes IPv6 connections only."""
     return not listen or "0.0.0.0" in listen
 
 
-def advertised_ipv4(listen: Iterable[str]) -> list[str]:
+def advertised_ipv4(listen: Collection[str]) -> list[str]:
     """The IPv4 addresses to announce for a server that listens at ``listen``
     (nothing: every interface); empty when no other computer can use one."""
     if _on_every_interface(listen):

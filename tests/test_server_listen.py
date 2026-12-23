@@ -42,9 +42,14 @@ def test_both_ports_answer_only_where_the_server_listens(listen, reachable, tmp_
 @pytest.mark.parametrize("listen", [
     pytest.param(("0.0.0.0", "127.0.0.1"), id="overlapping", marks=pytest.mark.skipif(
         sys.platform == "win32", reason="Windows allows both")),
-    pytest.param(("127.0.0.1", "192.0.2.77"), id="not-this-computer"),
+    pytest.param(("127.0.0.1", "127.0.0.2"), id="missing-media-socket"),
 ])
-def test_a_server_that_cannot_listen_everywhere_listens_nowhere(listen, tmp_path):
+def test_a_server_that_cannot_listen_everywhere_listens_nowhere(listen, tmp_path, monkeypatch):
+    start_server = asyncio.start_server
+    if "127.0.0.2" in listen:  # as if that address came up just after this
+        monkeypatch.setattr(asyncio, "start_server", lambda *args, host, **kwargs: (
+            start_server(*args, host="127.0.0.1", **kwargs)))
+
     async def scenario():
         server = RelayServer(str(tmp_path), free_port_pair(), listen=listen)
         with pytest.raises(OSError):
