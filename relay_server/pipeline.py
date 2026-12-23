@@ -743,7 +743,7 @@ class Pipeline:
             # lossless tiers promise the source's own picture: exact ones only.
             self._held = (
                 HeldFrames(exact=quality_tier.startswith("lossless"))
-                if reuse_held_frames else None)
+                if reuse_held_frames and self.upscaler is not None else None)
             self._last_out: av.VideoFrame | None = None  # finish thread, for repeats
             self._seek_trace: SeekTrace | None = None  # decode thread
             self._finish_trace: SeekTrace | None = None  # finish thread
@@ -1249,7 +1249,7 @@ class Pipeline:
 
     def held_frames_report(self) -> dict | None:
         """How many frames repeated the one before; None: they are not looked for."""
-        if self._held is None or self.upscaler is None:
+        if self._held is None:
             return None
         reused = self.stats.frames_reused
         total = reused + self.stats.frames_modelled
@@ -1353,6 +1353,8 @@ class Pipeline:
         finally:
             # The decode thread owns the mappers' writers (close() only kills).
             self._release_mapper()
+            if self._held is not None:
+                self._held.reset()  # it keeps a decoded frame alive
             spare, self._spare_mapper = self._spare_mapper, None
             if spare is not None:
                 spare.close()

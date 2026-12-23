@@ -36,9 +36,9 @@ def _changes(drawings) -> int:
 # -- which frames count as repeats -------------------------------------------------
 
 
-def _picture(fmt: str, edit=None) -> av.VideoFrame:
+def _picture(fmt: str, edit=None, size=(200, 104)) -> av.VideoFrame:
     """A gradient of 8-bit levels in ``fmt``; ``edit`` changes its luma first."""
-    frame = av.VideoFrame(200, 104, fmt)
+    frame = av.VideoFrame(*size, fmt)
     unit = {"yuv420p": 1, "yuv420p10le": 4, "p010le": 256}[fmt]
     for index, plane in enumerate(frame.planes):
         samples = np.frombuffer(plane, np.uint8 if unit == 1 else np.uint16).reshape(plane.height, -1)
@@ -111,11 +111,60 @@ def test_a_change_at_the_very_edge_is_seen(rows, columns):
 
 
 # Bugs caught: 0, False positives: 0
+def test_a_faint_change_along_two_edges_counts_for_the_whole_picture():
+    # One level, which no block may exceed, in 11% of a plane of 68x68.
+    frame, changed = _picture("yuv420p", size=(68, 68)), _picture("yuv420p", size=(68, 68))
+    luma = changed.planes[0]
+    samples = np.frombuffer(luma, np.uint8).reshape(luma.height, -1)
+    samples[64:] += 1
+    samples[:64, 64:] += 1
+    held = HeldFrames(exact=False)
+    assert not held.repeats(frame)
+    assert not held.repeats(changed)
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("exact", [True, False])
+def test_a_change_of_colour_alone_is_seen(exact):
+    held = HeldFrames(exact)
+    assert not held.repeats(_picture("yuv420p"))
+    tinted = _picture("yuv420p")
+    np.frombuffer(tinted.planes[2], np.uint8)[:] += 2
+    assert not held.repeats(tinted)
+    # The same samples, but the chroma ones belong to other places.
+    tinted.chroma_location = 1
+    assert held.repeats(tinted) is False
+    assert held.repeats(tinted)
+
+
+# Bugs caught: 0, False positives: 0
 def test_another_picture_size_or_format_is_never_a_repeat():
     held = HeldFrames(exact=False)
-    for frame in (_picture("yuv420p"), _picture("yuv420p10le"), av.VideoFrame(64, 64, "yuv420p10le"),
-                  av.VideoFrame(64, 64, "rgb24"), av.VideoFrame(64, 64, "rgb24")):
+    for frame in (_picture("yuv420p"), _picture("yuv420p10le"), av.VideoFrame(64, 64, "yuv420p10le")):
         assert not held.repeats(frame)
+
+
+def _upside_down() -> av.VideoFrame:
+    """A frame whose rows are stored from the bottom up."""
+    graph = av.filter.Graph()
+    source = graph.add_buffer(width=64, height=64, format="yuv420p", time_base=Fraction(1, 10))
+    flip, sink = graph.add("vflip"), graph.add("buffersink")
+    source.link_to(flip)
+    flip.link_to(sink)
+    graph.configure()
+    frame = av.VideoFrame(64, 64, "yuv420p")
+    frame.pts = 0
+    graph.push(frame)
+    return graph.pull()
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("fmt", ["rgb24", "gray16be", "gbrpf32le", "monob", "upside down"])
+def test_a_layout_that_is_not_compared_is_never_a_repeat(fmt):
+    frame = _upside_down() if fmt == "upside down" else av.VideoFrame(64, 64, fmt)
+    held = HeldFrames(exact=False)
+    assert not held.repeats(frame)
+    assert not held.repeats(frame)
 
 
 # -- through the server --------------------------------------------------------------
@@ -201,7 +250,7 @@ def play(tmp_path, monkeypatch):
         with av.open(io.BytesIO(payload)) as downlink:
             return [(frame.pts, frame.to_ndarray(format="gray")) for frame in downlink.decode(video=0)]
 
-    async def run(seek_to, noisy, server_options):
+    async def run(seek_to, noisy, tier, server_options):
         _write_source(tmp_path / "source.mkv", noisy)
         server = RelayServer(str(models), free_port_pair(), library_root=tmp_path, **server_options)
         await server.start()
@@ -210,7 +259,7 @@ def play(tmp_path, monkeypatch):
             await client.connect()
             await client.open_session(SessionConfig(
                 path="source.mkv", source="server_file", model="2x_fake",
-                quality_tier="lossless-ffv1", display_w=2 * SIZE, display_h=2 * SIZE))
+                quality_tier=tier, display_w=2 * SIZE, display_h=2 * SIZE))
             await client.attach_media()
             await client.play()
             epochs = [(await epoch_frames(client, 0), model.runs)]
@@ -225,7 +274,8 @@ def play(tmp_path, monkeypatch):
             await client.teardown()
             await server.stop()
 
-    return lambda seek_to=None, noisy=False, **options: asyncio.run(run(seek_to, noisy, options))
+    return lambda seek_to=None, noisy=False, tier="lossless-ffv1", **options: asyncio.run(
+        run(seek_to, noisy, tier, options))
 
 
 # Bugs caught: 0, False positives: 0
@@ -265,10 +315,12 @@ def test_the_model_runs_for_every_frame_unless_asked_not_to(play):
 
 
 # Bugs caught: 0, False positives: 0
-@pytest.mark.parametrize("lossless", [True, False])
-def test_a_lossless_tier_reuses_only_identical_frames(play, monkeypatch, lossless):
-    if not lossless:  # the tiers that are not need a GPU encoder
-        monkeypatch.setattr(pipeline_module, "HeldFrames", lambda exact: HeldFrames(exact=False))
-    [(frames, runs)], _status = play(noisy=True, reuse_held_frames=True)
+@pytest.mark.parametrize("tier,expected_runs", [
+    ("lossless-ffv1", len(DRAWINGS)), ("hevc-qp6", _changes(DRAWINGS)),
+])
+def test_a_lossless_tier_reuses_only_identical_frames(play, monkeypatch, tier, expected_runs):
+    # The other tier would need a GPU encoder.
+    monkeypatch.setattr(pipeline_module, "select_encoder", lambda *_a, **_k: ("ffv1", "yuv420p", {}))
+    [(frames, runs)], _status = play(noisy=True, tier=tier, reuse_held_frames=True)
     assert [pts for pts, _picture in frames] == PTS_MS
-    assert runs == (len(DRAWINGS) if lossless else _changes(DRAWINGS))
+    assert runs == expected_runs

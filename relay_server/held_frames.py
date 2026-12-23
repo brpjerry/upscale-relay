@@ -13,11 +13,13 @@ model, in 8-bit levels:
   changes every block by less than ``BLOCK``.
 
 Comparing with the frame last given to the model, not with the previous one,
-bounds the error: however long a drawing is held or however slowly a picture
-drifts, what is shown is never further than this from its source frame.
+keeps small changes from adding up past these limits. They are limits for the
+source's samples: the model may enlarge a difference.
 """
 
 from __future__ import annotations
+
+import re
 
 import av
 import numpy as np
@@ -28,6 +30,9 @@ PLANE = 0.1
 _N = 8  # block edge, in samples of the plane
 # Rows compared first: most frames differ from the last one all over.
 _PROBE = 16
+# Unsigned little-endian samples, no two components mixed except P010's and
+# NV12's chroma. Other layouts are not compared: every frame is new.
+_FORMATS = re.compile(r"(yuvj?4[0-4][0-4]p|gbrp|gray|nv12|p0)(\d+le)?")
 
 
 class HeldFrames:
@@ -42,12 +47,12 @@ class HeldFrames:
 
     def repeats(self, frame: av.VideoFrame) -> bool:
         """Whether ``frame`` repeats the last one this returned False for."""
-        components = frame.format.components
-        if [component.plane for component in components].count(components[0].plane) > 1 or (
-                frame.format.has_palette):
-            self.reset()  # packed samples, which no video decoder here gives
+        if not _FORMATS.fullmatch(frame.format.name) or any(
+                plane.line_size < 0 for plane in frame.planes):  # stored bottom up
+            self.reset()
             return False
-        shape = (frame.format.name, frame.width, frame.height)
+        # Where the chroma samples sit changes the RGB picture made from them.
+        shape = (frame.format.name, frame.width, frame.height, frame.chroma_location)
         planes, level = _planes(frame)
         if shape == self._shape and all(
             self._close(now, last, level) for now, last in zip(planes, self._last)
@@ -66,8 +71,8 @@ class HeldFrames:
         difference = _difference(now, last)
         if difference.max() > limit:
             return False
-        blocks = _blocks(difference)
-        if blocks.max() > BLOCK * level or blocks.mean() > PLANE * level:
+        if (_blocks(difference).max() > BLOCK * level
+                or difference.sum(dtype=np.uint64) > PLANE * level * difference.size):
             return False
         # What whole blocks may leave over: the bottom, the right, their corner.
         return all(

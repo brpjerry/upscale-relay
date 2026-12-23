@@ -46,8 +46,10 @@ X265_HDR10 = (
 )
 
 
-def _write_source(path, *, tags=PQ_TAGS, x265_params=X265_HDR10, frames=8, size=(64, 64), bits=10):
-    """A 10-bit (or 8-bit) x265 source with a different gradient in every frame."""
+def _write_source(path, *, tags=PQ_TAGS, x265_params=X265_HDR10, frames=8, size=(64, 64), bits=10,
+                  held=False):
+    """A 10-bit (or 8-bit) x265 source with a different gradient in every
+    frame, or with the same one (``held``)."""
     width, height = size
     pix_fmt, dtype, step = ("yuv420p10le", np.uint16, 4) if bits == 10 else ("yuv420p", np.uint8, 1)
     if frames < 3:
@@ -66,8 +68,9 @@ def _write_source(path, *, tags=PQ_TAGS, x265_params=X265_HDR10, frames=8, size=
         ramp = np.linspace(16 * step, 235 * step, width).astype(int)
         for index in range(frames):
             frame = av.VideoFrame(width, height, pix_fmt)
-            luma = np.broadcast_to((ramp + index * 7).clip(16 * step, 235 * step), (height, width))
-            chroma = np.full((height // 2, width // 2), 128 * step + index, dtype)
+            change = 0 if held else index
+            luma = np.broadcast_to((ramp + change * 7).clip(16 * step, 235 * step), (height, width))
+            chroma = np.full((height // 2, width // 2), 128 * step + change, dtype)
             for plane, values in zip(frame.planes, (luma, chroma, chroma)):
                 rows = np.zeros((plane.height, plane.line_size // np.dtype(dtype).itemsize), dtype)
                 rows[:, :values.shape[1]] = values
@@ -120,7 +123,7 @@ def _config(track: VideoTrack, video: dict) -> VideoConfig:
 
 
 def _relay(source, *, high_bit_depth, model=None, tier="lossless-hevc", display=None,
-           dynamic=True, edit=None, **config):
+           dynamic=True, edit=None, reuse_held_frames=False, **config):
     """Relay one epoch; returns (downlink bytes, source packets as fed, pipeline).
     ``config`` replaces VideoConfig fields; ``edit(payload, info, index)``
     rewrites each source packet after its dynamic metadata is added."""
@@ -142,6 +145,7 @@ def _relay(source, *, high_bit_depth, model=None, tier="lossless-hevc", display=
     pipeline = Pipeline(
         cfg, model, tier, display or (cfg.width, cfg.height), emit, on_error, ep="cpu",
         lossless_hevc_profile="x265-ultrafast", high_bit_depth=high_bit_depth,
+        reuse_held_frames=reuse_held_frames,
     )
     fed = []
     pipeline.relayed_with = pipeline.upscaler  # close() lets go of it
@@ -504,6 +508,34 @@ def test_model_runs_on_16_bit_rgb_for_a_deep_colour_session(tmp_path):
     expected = np.repeat(source_luma, 2, axis=0)[:, :].astype(int)
     assert np.abs(luma[:, ::2].astype(int)[:, 1:-1] - expected[:, 1:-1]).max() <= 6
     assert np.unique(luma[32]).size > 64  # the ramp kept its 10-bit steps
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_reused_picture_carries_the_metadata_of_its_own_frame(tmp_path):
+    pytest.importorskip("onnxruntime")
+    sys.path.insert(0, str(ROOT))
+    from tools.make_test_model import build
+
+    model = tmp_path / "bilinear2x.onnx"
+    build(model)
+    source = tmp_path / "pq.mkv"
+    _write_source(source, held=True)
+
+    downlink, fed, cfg, pipeline = _relay(
+        source, high_bit_depth="hdr", model=str(model), display=(128, 128), reuse_held_frames=True,
+    )
+
+    # Still known after the session has closed.
+    assert pipeline.held_frames_report() == {"reused": 7, "rate": 0.875}
+    reference = _decode(fed, cfg)
+    with av.open(io.BytesIO(downlink)) as relayed:
+        frames = {frame.pts: _side_data(frame)["DYNAMIC_HDR_PLUS"] for frame in relayed.decode(video=0)}
+        relayed.seek(0)
+        rpus = {packet.pts: [nal for nal in iter_nals(bytes(packet), 4) if nal_type(nal) == 62]
+                for packet in relayed.demux(video=0) if packet.size}
+    assert frames == {pts: _side_data(frame)["DYNAMIC_HDR_PLUS"] for pts, frame in reference.items()}
+    assert len(set(frames.values())) == 8
+    assert rpus == {info.pts: [_rpu(index)] for index, info in enumerate(fed)}
 
 
 # Bugs caught: 0, False positives: 2

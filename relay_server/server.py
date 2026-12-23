@@ -1063,8 +1063,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--reuse-held-frames", action="store_true",
         help="when the source repeats a frame, send the picture made for the first "
              "one again instead of running the model (animation holds drawings for "
-             "two or three frames). Repeats that differ by less than is visible "
-             "count too, except on the lossless tiers (default: off)",
+             "two or three frames). Except on the lossless tiers a repeat may "
+             "differ a little, so very slow movement can count as one (default: off)",
     )
     parser.add_argument(
         "--ffmpeg", metavar="PATH",
