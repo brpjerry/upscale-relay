@@ -432,7 +432,9 @@ class RelayServer:
         await ws.prepare(request)
         self._control_sockets.add(ws)
         peer_ip = request.remote or "unknown"
-        if peer_ip not in self._seen_ips:
+        if not self._authorized(request):
+            pass  # refused below, with a line of its own
+        elif peer_ip not in self._seen_ips:
             self._seen_ips.add(peer_ip)
             log.info("control connection from %s (new client)", peer_ip)
             self._emit_event(f"New client connected: {peer_ip}")
@@ -620,7 +622,7 @@ class RelayServer:
                 # it normally is there, and chose to end.
                 if (connection_ended and session.resumable
                         and ws.close_code != WSCloseCode.OK and self._stop_task is None):
-                    self._hold_session(session)
+                    self._hold_session(session, request)
                 else:
                     await self._close_control_session(
                         session, ws, teardown_ack_requested,
@@ -629,23 +631,32 @@ class RelayServer:
 
     # -- resume (PROTOCOL §1.2) ---------------------------------------------------
 
-    def _hold_session(self, session: Session) -> None:
+    def _hold_session(self, session: Session, request: web.Request) -> None:
         session.detach()
-        self._held[session.id] = asyncio.create_task(self._expire_held(session))
+        self._held[session.id] = asyncio.create_task(self._expire_held(session, request))
 
-    async def _expire_held(self, session: Session) -> None:
+    async def _expire_held(self, session: Session, request: web.Request) -> None:
         """Close a held session when its grace period ends without a resume,
-        or as soon as it closed itself (a pipeline error) meanwhile."""
+        its device (which opened it with ``request``) is revoked, or as soon as
+        it closed itself (a pipeline error) meanwhile."""
+        reason = f"no resume within {session.resume_grace_s:.0f} s"
         try:
-            await asyncio.wait_for(session.closing.wait(), session.resume_grace_s)
-        except asyncio.TimeoutError:
+            async with asyncio.timeout(session.resume_grace_s):
+                while not session.closing.is_set():
+                    if not self._authorized(request):
+                        reason = "its device was revoked"
+                        break
+                    try:
+                        await asyncio.wait_for(session.closing.wait(), PAIRING_CHECK_S)
+                    except TimeoutError:
+                        pass
+        except TimeoutError:
             pass
         if session.ws is not None:
             return  # resumed (the resume cancels this task too)
         self._held.pop(session.id, None)
         if not session.closing.is_set():
-            log.info("session %s: no resume within %.0f s; closing it",
-                     session.id, session.resume_grace_s)
+            log.info("session %s: %s; closing it", session.id, reason)
         await self._close_control_session(session, None, False)
 
     def _take_over_session(self, msg: dict, ws: web.WebSocketResponse) -> Session | None:

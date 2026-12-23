@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import aiohttp
 import pytest
@@ -16,8 +17,10 @@ import pytest
 from ports import free_port_pair
 from relay_client_core import RelayClient
 from relay_server import pairing as pairing_module, server as server_module
+from relay_server.instance_lock import acquire_instance_lock
 from relay_server.pairing import CODE_ATTEMPTS, CODE_LIFETIME_S, Pairing
 from relay_server.server import RelayServer, build_arg_parser
+from relay_server.session import State
 from upscale_cli.sample import make_sample
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -191,6 +194,10 @@ def test_pairing_over_http_opens_the_server_to_that_device(tmp_path, pairing, ca
     caplog.set_level(logging.DEBUG)
 
     async def scenario(server, http):
+        events = []
+        server.event_callback = events.append
+        async with http.ws_connect("/control") as ws:
+            assert (await _say(ws, type="hello", protocol_version=1))["code"] == "pairing_required"
         code = pairing.open_code()
         for body, status, error in (
             ({"code": _wrong(code), "device_name": "TV"}, 403, "pairing_failed"),
@@ -216,13 +223,32 @@ def test_pairing_over_http_opens_the_server_to_that_device(tmp_path, pairing, ca
         assert "TV" in caplog.text
         for secret in (code, credential, credential.partition(".")[2]):
             assert secret not in caplog.text
+        # What the tray app tells the owner: not that a refused device connected.
+        assert events == ["Device paired: TV", "New client connected: 127.0.0.1"]
 
     _serve(tmp_path, scenario, pairing=pairing)
 
 
 # Bugs caught: 0, False positives: 0
-@pytest.mark.parametrize("pinging", [False, True], ids=["silent", "pinging"])
-def test_a_revoked_device_loses_its_session_without_a_message(tmp_path, pairing, monkeypatch, pinging):
+def test_an_attachment_takes_the_token_of_its_session(tmp_path, pairing):
+    async def scenario(server, http):
+        digest = "0" * 64
+        font = SimpleNamespace(data=b"font", mimetype="font/ttf")
+        server.sessions["x"] = SimpleNamespace(
+            id="x", attachment_token="token", state=State.PLAYING,
+            attachment_manifest=[{"sha256": digest}],
+            aux_track=SimpleNamespace(attachment_by_hash=lambda _digest: font))
+        try:
+            assert await _get(http, f"/attachments/{digest}", _bearer("token")) == 200
+        finally:
+            server.sessions.clear()
+
+    _serve(tmp_path, scenario, pairing=pairing)
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("client", ["silent", "pinging", "gone"])
+def test_a_revoked_device_loses_its_session_without_a_message(tmp_path, pairing, monkeypatch, client):
     monkeypatch.setattr(server_module, "PAIRING_CHECK_S", 0.5)
 
     async def scenario(server, http):
@@ -235,16 +261,19 @@ def test_a_revoked_device_loses_its_session_without_a_message(tmp_path, pairing,
                 "display": {"w": 64, "h": 64}, "resume": True})
             while (await ws.receive_json(timeout=20))["type"] != "session_opened":
                 pass
+            if client == "gone":
+                await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
             await asyncio.sleep(1.2)  # quiet, and still let in
-            assert server.sessions and not ws.closed
+            assert server.sessions and ws.closed == bool(server._held) == (client == "gone")
             assert pairing.revoke(device_id)
 
             async def ping():
-                while pinging:
+                while client == "pinging":
                     await ws.ping()
                     await asyncio.sleep(0.1)
             pings = asyncio.create_task(ping())
-            assert (await ws.receive_json(timeout=5))["code"] == "pairing_required"
+            if client != "gone":
+                assert (await ws.receive_json(timeout=5))["code"] == "pairing_required"
             pings.cancel()
             async with asyncio.timeout(10):
                 while server.sessions:  # ended, not held for a resume
@@ -268,14 +297,19 @@ def test_without_the_option_every_device_is_let_in(tmp_path):
 
 
 # Bugs caught: 0, False positives: 0
-def test_the_command_line_pairs_lists_and_revokes(tmp_path):
+@pytest.mark.parametrize("program", [["-m", "relay_server.server"], ["packaging/server_entry.py"]],
+                         ids=["installed", "frozen"])
+def test_the_command_line_pairs_lists_and_revokes(tmp_path, request, program):
     def run(*arguments):
         done = subprocess.run(
-            [sys.executable, "-m", "relay_server.server", *arguments], text=True,
-            env={**os.environ, "UPSCALE_RELAY_LOCK_DIR": str(tmp_path)},
+            [sys.executable, *program, *arguments], text=True,
+            env={**os.environ, "UPSCALE_RELAY_LOCK_DIR": str(tmp_path), "PYTHONPATH": str(ROOT),
+                 "UPSCALE_RELAY_RUNTIME_DIR": str(tmp_path / "runtimes")},
             cwd=ROOT, capture_output=True, timeout=60)
         return done.returncode, done.stdout
 
+    # As beside a running server.
+    request.addfinalizer(acquire_instance_lock(tmp_path).release)
     status, out = run("--pair")
     assert status == 0
     code = out.partition(": ")[2].partition("\n")[0]
