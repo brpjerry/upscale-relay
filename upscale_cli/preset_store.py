@@ -364,20 +364,21 @@ class PresetStore:
 
     def available(self) -> tuple[set[str], set[str]]:
         """Single models and presets the server would advertise
-        (``discover_models``), without writing sidecars.
-
-        Presets also need every stage's sidecar readable and chroma stages on
-        1x models, as ``load_model_spec`` requires.
-        """
+        (``discover_models``), without writing sidecars."""
         models = {path.stem for path in self.models_dir.glob("*.onnx") if _model_usable(path)}
         presets = {
             entry.name for entry in self.list_presets()
-            if entry.state is PresetState.OK and all(
-                _model_usable(self.models_dir / stage.model, chroma=stage.channels == "chroma")
-                for stage in entry.draft.stages
-            )
+            if entry.draft is not None and self.stages_usable(entry.draft)
         }
         return models, presets
+
+    def stages_usable(self, draft: PresetDraft) -> bool:
+        """True when every stage's model is there with a readable sidecar and
+        chroma stages are on 1x models, as ``load_model_spec`` requires."""
+        return not self.missing_models(draft) and all(
+            _model_usable(self.models_dir / stage.model, chroma=stage.channels == "chroma")
+            for stage in draft.stages
+        )
 
     def model_error(self, name: str) -> str | None:
         """What is wrong with the sidecar that makes the server skip the
