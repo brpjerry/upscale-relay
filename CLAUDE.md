@@ -306,6 +306,9 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   teardown is recorded and pass it to `wait_session_released(resume_token=...)`
   to resume and tear them down first. A WS handler superseded by resume
   (`session.ws is not ws`) must leave the session untouched.
+- **Lost media connections** (PROTOCOL §1.3): `RelayClient` replaces them and
+  then calls `on_media_reattached`, which must seek: a replacement carries only
+  epochs newer than the interrupted one, in both directions.
 - **Auto:** a valid `<models-dir>/auto.json` (`upscale_cli/auto_config.py`)
   adds `Auto` as the first `capabilities.models` entry (no `scale_factor`)
   and reserves the name; `Pipeline(auto=AutoPreset)` picks and display-trims
