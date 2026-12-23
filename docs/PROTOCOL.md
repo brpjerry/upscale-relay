@@ -303,7 +303,7 @@ FFV1.
 Error codes (initial set): `bad_message`, `unsupported_version`,
 `unknown_model`, `unknown_tier`, `unknown_resize_algorithm`, `decode_error`,
 `pipeline_error`, `media_timeout`, `server_restart_required`, `resume_failed`
-(§1.2), `internal`.
+(§1.2), `pairing_required` (§7.1), `internal`.
 
 ## 3. Media framing (uplink and downlink)
 
@@ -681,11 +681,71 @@ are allowed without a version bump (receivers ignore unknown fields).
 
 ## 7. Security status
 
+By default every device that can reach the server can use it: browse the shared
+folders, stream files and open sessions. The server is meant for a trusted LAN.
+Two options limit that: `relay-server --listen ADDRESS` opens both ports only at
+the named addresses, and `--require-pairing` lets in paired devices only (§7.1).
+
+**There is no TLS.** Everything travels in the clear, the pairing code and the
+credential included. Pairing keeps out devices that were never let in. It does
+not protect against someone who can listen on the network: they can read a
+credential and use it.
+
 The random media tokens authenticate TCP attachments to an already-open
 session; the short-lived attachment bearer token authorizes only hashes in one
 active manifest. The resume token lets a new control connection take one
-session over (§1.2). Neither is user authentication. Control-channel pairing,
-persistent client credentials, TLS, and authorization for `/library` and
-`/media` are planned but not implemented. The current server is intended for a
-trusted LAN. `relay-server --listen ADDRESS` opens both ports only at the given
-addresses of the server; whoever can reach such an address can use the server.
+session over (§1.2). None of them says who the client is, and all are handed out
+only over a control connection.
+
+### 7.1 Pairing
+
+Without `--require-pairing` none of this applies: there is no `/pair`, and a
+credential that a client sends is ignored.
+
+**The credential.** A paired device has one credential, an opaque string of
+visible ASCII characters. It sends it with every HTTP request to the control
+port, the WebSocket upgrade of `/control` included:
+
+```
+Authorization: Bearer <credential>
+```
+
+`GET /attachments/<sha256>` is the exception and keeps its session's own bearer
+token (§3.4). The media port needs nothing new, since its tokens come from
+`session_opened`. A client keeps the credential private, never logs it or puts it
+in a URL, and sends it only to the host and port where it was paired.
+
+**Without a valid one:**
+
+| Request | Answer |
+|---|---|
+| `/control` | the upgrade succeeds, and the first message is answered with `error{code:"pairing_required", fatal:true}`; the server then closes the connection. A client from before pairing shows its `message` like any fatal error |
+| anything else, `GET /status` included | HTTP 401 with `{"error":"pairing_required","message":str}` |
+
+**Pairing.** The owner has the server show a code (`relay-server --pair`), and
+the user enters it in the client, which sends:
+
+```
+POST /pair
+{"code": "123456", "device_name": "Living room tablet"}
+```
+
+| Answer | Meaning |
+|---|---|
+| 200 `{"device_id":str, "credential":str}` | paired. The credential is given only this once |
+| 403 `{"error":"pairing_failed","message":str}` | the code is wrong, expired, used or withdrawn, or none is open. The answer does not say which |
+| 400 `{"error":"bad_request","message":str}` | not a request as above |
+| 404 | the server does not use pairing, or is older than it |
+
+A code is six digits; anything else in `code`, such as a space, is ignored. It
+pairs one device, is valid for 10 minutes, and is withdrawn after 5 wrong
+answers. `device_name` is what the owner sees in the list of devices; the server
+cuts it to 64 characters.
+
+**Revoking.** `relay-server --revoke ID` takes effect at once: HTTP requests get
+the 401, and a control connection gets `pairing_required` on its next message, or
+within 5 seconds without one, which ends its session. A client that gets
+`pairing_required` although it sent a credential offers to pair again.
+
+**What the server stores:** a salted hash of each credential and of the open
+code, in files that only its user can read. Neither appears in a log.
