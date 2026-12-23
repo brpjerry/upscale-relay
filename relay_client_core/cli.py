@@ -81,6 +81,26 @@ class PlaybackSim:
 
 
 async def run(args) -> int:
+    with ExitStack() as resources:
+        # Optional verification spools to disk: normal playback retains no payload,
+        # and even a multi-hour --decode run has bounded Python memory.
+        epoch_file = resources.enter_context(tempfile.TemporaryFile()) if args.decode else None
+        status = await _run_client(args, epoch_file)
+        if status == 0 and epoch_file is not None and epoch_file.tell():
+            # The session is closed by now. Decoding blocks this loop, longer
+            # than the server waits for a pong if the stream is a long one.
+            print(f"decoded frames: {_count_frames(epoch_file)}")
+        return status
+
+
+def _count_frames(epoch_file) -> int:
+    epoch_file.seek(0)
+    with av.open(epoch_file) as container:
+        return sum(1 for _ in container.decode(container.streams.video[0]))
+
+
+async def _run_client(args, epoch_file) -> int:
+    """Play the file and close the session."""
     client = RelayClient(args.host, args.port)
     try:
         credentials = CredentialStore()
@@ -97,7 +117,7 @@ async def run(args) -> int:
                       f"not be saved: {error}", file=sys.stderr)
         client.credential = credentials.get(args.host, args.port)
         with ExitStack() as resources:
-            return await _run_session(args, client, resources)
+            return await _run_session(args, client, epoch_file, resources)
     except ServerError as error:
         if error.code != "pairing_required":
             raise
@@ -108,7 +128,7 @@ async def run(args) -> int:
         await client.teardown()
 
 
-async def _run_session(args, client, resources: ExitStack) -> int:
+async def _run_session(args, client, epoch_file, resources: ExitStack) -> int:
     caps = await client.connect()
     print(f"server: {caps['server_name']} | models: {[m['name'] for m in caps['models']]}")
 
@@ -135,11 +155,9 @@ async def _run_session(args, client, resources: ExitStack) -> int:
     await client.attach_media()
     sim = PlaybackSim(client.track.time_base)
 
-    # Downlink is a self-describing container stream (docs/PROTOCOL.md §3.2);
-    # Optional verification spools to disk: normal playback retains no payload,
-    # and even a multi-hour --decode run has bounded Python memory.
-    epoch_file = resources.enter_context(tempfile.TemporaryFile()) if args.decode else None
-
+    # Each epoch of the downlink is a self-describing container stream
+    # (docs/PROTOCOL.md §3.2), which mpv, --save and the --decode spool take
+    # as it is.
     mpv_proc = None
     if args.mpv:
         mpv_proc = await asyncio.create_subprocess_exec(
@@ -246,13 +264,6 @@ async def _run_session(args, client, resources: ExitStack) -> int:
     if source_error:  # the downlink ended early
         print(f"relay-client: {source_error}", file=sys.stderr)
         return 1
-    if epoch_file is not None and epoch_file.tell():
-        epoch_file.seek(0)
-        decoded_frames = 0
-        with av.open(epoch_file) as container:
-            for _ in container.decode(container.streams.video[0]):
-                decoded_frames += 1
-        print(f"decoded frames: {decoded_frames}")
     return 0
 
 
