@@ -304,10 +304,15 @@ def test_an_open_window_shows_what_the_restarted_unit_requires(app, env_file, mo
             await tray.restart()
             assert tab.pairing_check.isChecked() is required
             assert tab.pairing_box.isHidden() is not required and not tab.has_changes()
+        # An edit that is not saved yet neither prevents that nor gets lost.
+        port = tab.port_spin.value()
         tab.port_spin.setValue(9200)
         env_file.write_text("RELAY_SERVER_ARGS=--require-pairing\n")
         await tray.restart()
-        assert tab.port_spin.value() == 9200  # not saved yet, and not lost
+        assert tab.pairing_check.isChecked() and not tab.pairing_box.isHidden()
+        assert tab.port_spin.value() == 9200 and tab.has_changes()
+        tab.port_spin.setValue(port)
+        assert not tab.has_changes()
 
     try:
         asyncio.run(scenario())

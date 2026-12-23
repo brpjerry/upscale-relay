@@ -126,7 +126,9 @@ def test_turning_pairing_on_brings_the_code_button_into_view(tray, settings, app
         assert tab.scroll.viewport().rect().contains(
             button.mapTo(tab.scroll.viewport(), button.rect().center()))
         # And whether the restart worked stays in view.
-        assert window.rect().contains(tab.status_label.mapTo(window, tab.status_label.rect().center()))
+        window.set_server_status("Could not start: the port is in use", "")
+        app.processEvents()
+        assert tab.status_label.visibleRegion().contains(tab.status_label.rect().center())
     finally:
         settings.require_pairing = False
 

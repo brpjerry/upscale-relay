@@ -653,7 +653,7 @@ class _PairingBox(QWidget):
     # relay-server --revoke.
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        self.refresh()
+        QTimer.singleShot(0, self.refresh)  # reads files: not inside a Qt virtual
         self._timer.start()
 
     def hideEvent(self, event) -> None:
@@ -837,13 +837,23 @@ class ServerTab(QWidget):
             self.status_dot.set_state("warn")
         elif status == "Running":
             self.status_dot.set_state("good")
-            if (self._service and not self.has_changes()
-                    and self.pairing_check.isChecked() != self._settings.require_pairing):
-                self.load()  # changed by hand; the form must not claim the opposite
+            if self._service and not self._settings.error:
+                self._show_required_pairing(self._settings.require_pairing)
         elif status.startswith("Could not"):
             self.status_dot.set_state("bad")
         else:
             self.status_dot.set_state("text_faint")
+
+    def _show_required_pairing(self, required: bool) -> None:
+        """What the running service does, if server.env was edited by hand: the
+        form must not claim the opposite. Its other edits stay."""
+        if self._baseline["require_pairing"] == required:
+            return
+        self._baseline["require_pairing"] = required
+        if self.pairing_check.isChecked() == required:
+            self.changed.emit()
+        else:
+            self.pairing_check.setChecked(required)
 
     # -- WindowTab -------------------------------------------------------------
 
