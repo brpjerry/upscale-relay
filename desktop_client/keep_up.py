@@ -68,10 +68,10 @@ class KeepUpMonitor:
         if received_s is None:
             self.pause()
             return False
+        self._ran_dry = self._ran_dry or starved
         if self._slice is None:
             self._slice = (now, received_s)
             return False
-        self._ran_dry = self._ran_dry or starved
         since, received_before = self._slice
         if now - since < SLICE_S:
             return False

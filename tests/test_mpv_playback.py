@@ -583,6 +583,7 @@ class ConsumerProbe:
         self.errors = []
         self.failed = SimpleNamespace(emit=self.errors.append)
         self.buffers = []
+        self._received_pts = None
         self.on_load = on_load
         self.finished_buffers = asyncio.Queue()
 
@@ -617,6 +618,7 @@ async def consume_through_epoch_eos(player, queue):
         await asyncio.gather(task, return_exceptions=True)
 
 
+# Bugs caught: 0, False positives: 0
 def test_stale_downlink_payload_and_eof_cannot_touch_current_stream():
     async def scenario():
         player = ConsumerProbe(epoch=2)
@@ -624,14 +626,16 @@ def test_stale_downlink_payload_and_eof_cannot_touch_current_stream():
         for packet in (
             MediaPacket(b"", flags=FLAG_EOS, epoch=1),
             MediaPacket(b"old-header", flags=FLAG_DISCONTINUITY, epoch=1),
-            MediaPacket(b"old-body", epoch=1),
+            MediaPacket(b"old-body", epoch=1, pts=9000),
             MediaPacket(b"current-header", flags=FLAG_DISCONTINUITY, epoch=2),
-            MediaPacket(b"current-body", epoch=2),
+            MediaPacket(b"current-body", epoch=2, pts=200),
+            MediaPacket(b", reordered", epoch=2, pts=100),
             MediaPacket(b"", flags=FLAG_EOS, epoch=2),
         ):
             queue.put_nowait(packet)
         await consume_through_epoch_eos(player, queue)
-        assert player.buffers == [([b"current-header", b"current-body"], [True])]
+        assert player.buffers == [([b"current-header", b"current-body", b", reordered"], [True])]
+        assert player._received_pts == 200  # how far the video has arrived
         assert player.errors == []
 
     asyncio.run(scenario())

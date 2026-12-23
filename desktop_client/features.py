@@ -325,6 +325,9 @@ class DesktopFeatures:
                 time.monotonic(), sample.received_s, sample.starved, sample.speed)
                 or self._history_key in self._keep_up_told):
             return
+        handle = self.windowHandle()
+        if not self.options.headless and (handle is None or not handle.isExposed()):
+            return  # nobody would see it: said once the window is back
         self._keep_up_told.add(self._history_key)
         session = getattr(self.client, "session", None)
         model = getattr(session, "model", None) or self.settings.model

@@ -1,6 +1,7 @@
 """How the player says that a stream does not keep up (when: test_keep_up.py)."""
 import asyncio
 import os
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -96,6 +97,26 @@ def test_no_message_while_paused_or_playing_locally_or_without_the_server(window
         window._session_source = "local"
         stream.play(120)
         assert not window.video_notice.shown
+
+    asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+def test_the_message_waits_until_somebody_can_see_the_window(window, monkeypatch):
+    setup_lifecycle(window, monkeypatch)
+    stream = SlowStream(window, monkeypatch)
+    exposed = False
+
+    async def scenario():
+        nonlocal exposed
+        await window._start_session("a.mkv", "server_file")
+        monkeypatch.setattr(window, "options", replace(window.options, headless=False))
+        monkeypatch.setattr(window, "windowHandle", lambda: SimpleNamespace(isExposed=lambda: exposed))
+        stream.play(120)
+        assert not window.video_notice.shown
+        exposed = True
+        stream.play(10)
+        assert window.video_notice.shown
 
     asyncio.run(scenario())
 

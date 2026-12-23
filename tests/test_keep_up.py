@@ -40,16 +40,17 @@ def test_a_stream_that_stays_below_the_source_rate_is_reported(rate):
 
 
 # Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("stall", [15.5, 40.0])  # the first moment that counts, and later
 @pytest.mark.parametrize("rate,speed,spoke", [
     (0.9, 1.0, 45.5), (0.98, 1.0, None),
     (0.5, 0.5, None),  # enough for playback at half speed
     (1.2, 2.0, 45.5),  # faster than the source, too slow for double speed
 ])
-def test_three_slow_stretches_are_reported_with_a_single_stall(rate, speed, spoke):
+def test_three_slow_stretches_are_reported_with_a_single_stall(rate, speed, spoke, stall):
     monitor = KeepUpMonitor()
     ticks = [tick * TICK_S for tick in range(1, 241)]
     assert next((now for now in ticks if monitor.sample(
-        now, now * rate, 40 <= now < 45, speed)), None) == spoke
+        now, now * rate, now == stall, speed)), None) == spoke
 
 
 # Bugs caught: 0, False positives: 0
@@ -79,16 +80,15 @@ def test_a_slow_scene_that_the_buffer_carries_is_not_reported():
 
 
 # Bugs caught: 0, False positives: 0
-def test_a_stream_that_keeps_stalling_is_reported_though_it_catches_up():
-    # A second-long gap every fifteen seconds that a small buffer cannot carry.
+@pytest.mark.parametrize("dry,spoke", [
+    ((30, 45, 60), 60.0), ((30, 45, 150), None),  # the last one long after the others
+])
+def test_a_stream_that_keeps_stalling_is_reported_though_it_catches_up(dry, spoke):
+    # Second-long gaps that a small buffer cannot carry.
     monitor = KeepUpMonitor()
-    dry = (30.0, 45.0, 60.0)
-    now, spoke = 0.0, None
-    while now < 90 and spoke is None:
-        now += TICK_S
-        if monitor.sample(now, now, any(t <= now < t + 1 for t in dry)):
-            spoke = now
-    assert spoke == 60.0
+    ticks = [tick * TICK_S for tick in range(1, 401)]
+    assert next((now for now in ticks if monitor.sample(
+        now, now, any(t <= now < t + 1 for t in dry))), None) == spoke
 
 
 # Bugs caught: 0, False positives: 0
