@@ -950,13 +950,17 @@ class ServerTab(QWidget):
         if not self._service:
             s.models_dir = values["models_dir"]
             s.file_logging = values["file_logging"]
-            return True
         try:
             s.save()
         except OSError as err:
-            s.load()  # the tray shows the values server.env really holds
-            report.skipped.append(f"Server settings: could not save {s.path}: {err}")
+            why = str(err)
+            if self._service:
+                s.load()  # the tray shows the values server.env really holds
+                why = f"could not save {s.path}: {err}"
+            report.skipped.append(f"Server settings: {why}")
             return False
+        if not self._service:
+            return True
         self._loading = True
         try:
             self.models_edit.setText(str(s.models_dir))  # the unit's, maybe edited by hand

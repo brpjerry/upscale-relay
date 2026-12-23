@@ -48,7 +48,42 @@ class ServerSettings:
     def __init__(self, scope: str | None = None):
         # Tests pass an isolated scope so they never touch the user's real
         # server configuration.
-        self._qs = QSettings(_ORG, scope or _APP)
+        self._scope = scope or _APP
+        self._qs = QSettings(_ORG, self._scope)
+        # What every key set since the last save() held before (None: nothing).
+        self._before: dict[str, object] = {}
+
+    @property
+    def path(self) -> str:
+        """The settings file; on Windows the registry key."""
+        return self._qs.fileName()
+
+    def _set(self, key: str, value: object) -> None:
+        """Set ``key``, or remove it with None."""
+        if not self._before:
+            # Qt keeps an object's first error for as long as the object lives.
+            self._qs = QSettings(_ORG, self._scope)
+        self._before.setdefault(key, self._qs.value(key))
+        self._write(key, value)
+
+    def _write(self, key: str, value: object) -> None:
+        if value is None:
+            self._qs.remove(key)
+        else:
+            self._qs.setValue(key, value)
+
+    def save(self) -> None:
+        """Write out what was set. Raises OSError if Qt could not, with every
+        setting back at its value before."""
+        self._qs.sync()
+        before, self._before = self._before, {}
+        if self._qs.status() == QSettings.NoError:
+            return
+        # Qt holds on to values it could not write: every QSettings of this
+        # file would read them, and the next one to sync would write them.
+        for key, value in before.items():
+            self._write(key, value)
+        raise OSError(f"could not write {self.path}")
 
     @property
     def models_dir(self) -> str:
@@ -56,7 +91,7 @@ class ServerSettings:
 
     @models_dir.setter
     def models_dir(self, v: str) -> None:
-        self._qs.setValue("server/models_dir", str(v))
+        self._set("server/models_dir", str(v))
 
     @property
     def library_dirs(self) -> list[str]:
@@ -71,8 +106,8 @@ class ServerSettings:
     @library_dirs.setter
     def library_dirs(self, values: list[str]) -> None:
         cleaned = [str(value).strip() for value in values if str(value).strip()]
-        self._qs.setValue("server/library_dirs", cleaned)
-        self._qs.remove("server/library_dir")
+        self._set("server/library_dirs", cleaned)
+        self._set("server/library_dir", None)
 
     @property
     def library_dir(self) -> str:
@@ -90,7 +125,7 @@ class ServerSettings:
 
     @port.setter
     def port(self, v: int) -> None:
-        self._qs.setValue("server/port", int(v))
+        self._set("server/port", int(v))
 
     @property
     def requested_ep(self) -> str:
@@ -106,7 +141,7 @@ class ServerSettings:
 
     @ep.setter
     def ep(self, v: str) -> None:
-        self._qs.setValue("server/ep", str(v))
+        self._set("server/ep", str(v))
 
     @property
     def mdns(self) -> bool:
@@ -114,7 +149,7 @@ class ServerSettings:
 
     @mdns.setter
     def mdns(self, v: bool) -> None:
-        self._qs.setValue("server/mdns", bool(v))
+        self._set("server/mdns", bool(v))
 
     @property
     def require_pairing(self) -> bool:
@@ -122,7 +157,7 @@ class ServerSettings:
 
     @require_pairing.setter
     def require_pairing(self, v: bool) -> None:
-        self._qs.setValue("server/require_pairing", bool(v))
+        self._set("server/require_pairing", bool(v))
 
     @property
     def file_logging(self) -> bool:
@@ -130,4 +165,4 @@ class ServerSettings:
 
     @file_logging.setter
     def file_logging(self, v: bool) -> None:
-        self._qs.setValue("server/file_logging", bool(v))
+        self._set("server/file_logging", bool(v))
