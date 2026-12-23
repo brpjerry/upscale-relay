@@ -577,6 +577,9 @@ class RelayClient:
         self._downlink_stats_lock = threading.Lock()
         self._downlink_bytes_total = 0
         self._downlink_packets_total = 0
+        # Without the first packet of each epoch, which can be the container's
+        # header alone: a broken connection may still bring that one.
+        self._downlink_media_total = 0
         self._downlink_sample_bytes = 0
         self._downlink_sample_at = time.monotonic()
         self.errors: list[dict] = []
@@ -592,10 +595,11 @@ class RelayClient:
         self._seek_progress_seen = 0
         self._silence_mark: tuple | None = None
         self._silence_since = self._silence_checked = time.monotonic()
-        # Packets received when a silent connection was last replaced.
+        # _downlink_media_total when a silent connection was last replaced.
         self._silence_replaced_at = -1
-        # The last replacement: packets received before it, when it was made,
-        # and the deadline and delays its attempts had left (_reattach_loop).
+        # The last replacement: _downlink_media_total before it, when it was
+        # made, and the control connection, deadline and delays its attempts
+        # went by (_reattach_loop).
         self._replaced: tuple | None = None
         # The buffer the server should keep topped off, when the consumer
         # resizes it as it plays (PROTOCOL §5); None leaves the session's.
@@ -938,7 +942,6 @@ class RelayClient:
                 # dropped again during the catch-up is another attempt.
                 if self.connected:
                     log.info("resumed session %s", session.session_id)
-                    self._replaced = None
                     if not self._media_intact(reply, media) or self._uplink_lost:
                         self._media_lost("A media connection to the server was lost")
                     self._notify("on_reconnected")
@@ -1065,17 +1068,17 @@ class RelayClient:
         loop = asyncio.get_running_loop()
         if self._uplink_task is not None:
             self._uplink_task.cancel()  # its epoch is over; the next seek starts one
-        deadline = None
-        delays = iter(())
+        control = None  # the control connection that the deadline goes by
+        deadline, delays = 0.0, iter(())
         last, self._replaced = self._replaced, None
-        if (last is not None and last[0] == self._downlink_packets_total
+        if (last is not None and last[0] == self._downlink_media_total
                 and loop.time() - last[1] < MEDIA_SILENCE_S):
             # Lost again before it brought any video: go on with what that
             # replacement had left, or this could be repeated for ever.
-            _, _, deadline, delays = last
+            _, _, control, deadline, delays = last
         while True:
             self._drop_media()
-            if deadline is not None:
+            if control is self._ws and self.connected:
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     if self._epoch_complete:
@@ -1085,7 +1088,6 @@ class RelayClient:
                         self._end_media(_MEDIA_LOST)
                     return
                 await asyncio.sleep(min(next(delays, RESUME_RETRY_MAX_S), remaining))
-            asked = loop.time()
             try:
                 # The seek that follows needs the control connection, and the
                 # dropout that took it may last.
@@ -1093,7 +1095,8 @@ class RelayClient:
             except ConnectionError:
                 self._end_media("The connection to the server was lost")
                 return
-            if deadline is None or loop.time() - asked > 0.5:
+            if control is not self._ws:
+                control = self._ws
                 deadline = loop.time() + MEDIA_REATTACH_S
                 delays = iter(RESUME_RETRY_DELAYS_S)
             try:
@@ -1110,7 +1113,8 @@ class RelayClient:
             else:
                 log.info("media connections replaced")
                 self._uplink_lost = False
-                self._replaced = (self._downlink_packets_total, loop.time(), deadline, delays)
+                self._replaced = (
+                    self._downlink_media_total, loop.time(), control, deadline, delays)
                 # On the next loop turn, when `reattaching` already reads False.
                 loop.call_soon(self._reattached)
                 return
@@ -1133,12 +1137,12 @@ class RelayClient:
         opening = self.epoch == 0 and received == 0
         if now - self._silence_since < (MEDIA_FIRST_SILENCE_S if opening else MEDIA_SILENCE_S):
             return
-        packets = self._downlink_packets_total
-        if packets == self._silence_replaced_at:
+        media = self._downlink_media_total
+        if media == self._silence_replaced_at:
             self._end_media("The server stopped sending video")  # over new connections too
             return
         log.warning("no video for %.0f s", now - self._silence_since)
-        self._silence_replaced_at = packets
+        self._silence_replaced_at = media
         self._start_reattach()
 
     def _reattached(self) -> None:
@@ -1650,6 +1654,7 @@ class RelayClient:
                     self._downlink_eos_epoch = pkt.epoch
                 with self._downlink_stats_lock:
                     self._downlink_packets_total += 1
+                    self._downlink_media_total += not pkt.discontinuity
                 ready_batch = _take_downlink_batch(batch, pkt, self.epoch)
                 if ready_batch is not None:
                     if not self._down_q.put_batch_from_thread(ready_batch):

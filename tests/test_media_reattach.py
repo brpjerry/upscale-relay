@@ -364,8 +364,32 @@ def test_a_client_gives_up_when_the_media_stays_away(source, quick_retries, monk
 
 
 # Bugs caught: 0, False positives: 0
-def test_replacements_lost_before_they_bring_video_are_not_made_for_ever(
+def test_the_time_for_replacements_starts_again_with_a_resumed_control_connection(
         source, quick_retries, monkeypatch):
+    monkeypatch.setattr(client_module, "MEDIA_REATTACH_S", 2.0)
+
+    async def scenario():
+        async with Playing(source, "server_file") as playing:
+            client, resumed = playing.client, asyncio.Event()
+            playing.recover_at(70_000)
+            client.on_reconnected = resumed.set
+            playing.proxy.cut()
+            await _until(lambda: client.reattaching)
+            await asyncio.sleep(1.5)
+            client._ws._conn.transport.abort()
+            await resumed.wait()
+            await asyncio.sleep(1)
+            await playing.proxy.start()
+            assert (await playing.received_epoch(1, 1))[0] == 70_000
+            assert playing.events == ["lost", "reattached"]
+
+    _run(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("first_packet", [False, True], ids=["nothing", "first-packet"])
+def test_replacements_lost_before_they_bring_video_are_not_made_for_ever(
+        source, quick_retries, monkeypatch, first_packet):
     monkeypatch.setattr(client_module, "MEDIA_REATTACH_S", 2.0)
 
     async def scenario():
@@ -373,6 +397,7 @@ def test_replacements_lost_before_they_bring_video_are_not_made_for_ever(
             client, proxy = playing.client, playing.proxy
             playing.recover_at(0)
             proxy.bytes_per_s = 10_000  # the whole video must not arrive meanwhile
+            proxy.first_packet = first_packet
             # Two of them: the third brings video.
             proxy.cut()
             proxy.lost["downlink"] = 2
@@ -602,27 +627,29 @@ def test_a_packet_that_takes_long_to_arrive_is_not_silence(source, short_silence
             playing.recover_at(70_000)
 
             async def next_packet():
-                before = client._downlink_packets_total
-                await _until(lambda: client._downlink_packets_total > before)
+                before, started = client._downlink_packets_total, asyncio.get_running_loop().time()
+                await _until(lambda: playing.events or client._downlink_packets_total > before)
+                assert playing.events == []
+                return asyncio.get_running_loop().time() - started
             size = len((await client.downlink_queue().get()).payload)
-            playing.proxy.bytes_per_s = size / 4  # four seconds for each
+            playing.proxy.bytes_per_s = size / 4  # about four seconds for each
             client.starved = True
-            await next_packet()
-            started = asyncio.get_running_loop().time()
-            await next_packet()
-            assert asyncio.get_running_loop().time() - started > client_module.MEDIA_SILENCE_S
-            assert playing.events == [] and not client.reattaching
+            while await next_packet() < client_module.MEDIA_SILENCE_S + 1:
+                pass  # some were on their way already
 
     _run(scenario)
 
 
 # Bugs caught: 0, False positives: 0
-def test_silence_on_new_connections_too_ends_playback(source, short_silence):
+@pytest.mark.parametrize("first_packet", [False, True], ids=["nothing", "first-packet"])
+def test_silence_on_new_connections_too_ends_playback(source, short_silence, first_packet):
     async def scenario():
         async with Playing(source, "server_file") as playing:
             client = playing.client
             playing.recover_at(70_000)
             playing.proxy.freeze(later=True)
+            # Small packets can get through where large ones do not.
+            playing.proxy.first_packet = first_packet
             client.starved = True
             await _drain(client.downlink_queue(), [])  # returns: the stream was ended
             assert client.source_error == "The server stopped sending video"

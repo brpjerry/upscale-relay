@@ -337,6 +337,11 @@ def test_a_restart_outside_the_tray_is_noticed_between_two_looks(app, env_file, 
         env_file.write_text("RELAY_SERVER_ARGS=--port 9100\n")
         tray._show_service_state(replace(RUNNING, invocation="1"))
         assert tab.pairing_check.isChecked()  # the running server still requires it
+        # The file was being written when the tray looked.
+        text = env_file.read_text()
+        env_file.write_text("RELAY_SERVER_ARGS='--port\n")
+        tray._show_service_state(replace(RUNNING, invocation="2"))
+        env_file.write_text(text)
         tray._show_service_state(replace(RUNNING, invocation="2"))
         assert not tab.pairing_check.isChecked() and tab.pairing_box.isHidden()
         assert "9100" in tray._address_action.text()

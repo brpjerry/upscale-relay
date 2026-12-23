@@ -1034,7 +1034,7 @@ class TrayApp:
         self._action_failed = False
         self._failure_notified = False
         self._steady_polls = 0
-        self._invocation = ""  # of the service, when it was last looked at
+        self._invocation = ""  # of the service, when its settings were last read
         self.config_window: ConfigWindow | None = None
         # As setup_diagnostics() applied it at launch; a save that changes it
         # reconfigures the log file.
@@ -1192,9 +1192,10 @@ class TrayApp:
             status = "Stopped"
         self._action_failed = False
         # A restart between two looks leaves the status as it was.
-        restarted, self._invocation = state.invocation != self._invocation, state.invocation
-        if status != self._status or self._busy or restarted:
+        if status != self._status or self._busy or state.invocation != self._invocation:
             self.settings.load()  # server.env may have changed with the restart
+            if not self.settings.error:  # else read again at the next look
+                self._invocation = state.invocation
             self._set_status(status)
 
     async def quit(self) -> None:

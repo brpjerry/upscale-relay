@@ -190,8 +190,10 @@ Additive: no protocol version change.
    session with nothing left to deliver has no such limit and lives as long as
    its control connection. A client that cannot get a connection accepted should
    give up within 60 s of having a control connection, end the playback with an
-   error and keep the position. Connections that are accepted and lost again
-   before they bring any media do not start the 60 s again.
+   error and keep the position. A connection that is accepted, and lost again
+   within 15 s, does not start the 60 s again unless it brought more than the
+   first packet of its epoch, which can be the container's header alone. One that
+   lasted longer does: the server may have had nothing to send during a pause.
 
 Design invariants:
 - **Video PTS is never rewritten.** Outer packet timestamps and pipeline video

@@ -161,7 +161,7 @@ def test_a_late_refusal_does_not_ask_beside_another_address(player):
 
 
 # Bugs caught: 0, False positives: 0
-@pytest.mark.parametrize("answer", ["paired", "wrong code"])
+@pytest.mark.parametrize("answer", ["paired", "wrong code", "no answer"])
 def test_a_late_answer_does_not_connect_or_ask_beside_another_address(player, monkeypatch, answer):
     async def scenario(window, server, pairing, errors):
         await run_slot(window.on_connect)
@@ -169,11 +169,17 @@ def test_a_late_answer_does_not_connect_or_ask_beside_another_address(player, mo
 
         async def answered_late(*args):
             try:
+                if answer == "no answer":
+                    raise ConnectionError("could not reach the server")
                 return await pair(*args)
             finally:
                 window.host_edit.setText("192.0.2.1:8590")
                 window.statusBar().clearMessage()
+
+        async def connect(_client):
+            pytest.fail("connected although another address was entered")
         monkeypatch.setattr(main_window_module, "pair", answered_late)
+        monkeypatch.setattr(main_window_module.RelayClient, "connect", connect)
         await run_slot(window.on_connect)
         assert window.client is None and not window.host_edit.isHidden()
         assert window.statusBar().currentMessage() == "" and errors == []

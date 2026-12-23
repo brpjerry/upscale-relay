@@ -1,7 +1,9 @@
 """A TCP relay in front of a server's media port, to lose its connections."""
 import asyncio
 
-from relay_protocol import DIR_UPLINK, HANDSHAKE_LEN, parse_handshake
+from relay_protocol import (
+    DIR_UPLINK, HANDSHAKE_LEN, encode_packet, parse_handshake, read_packet,
+)
 
 
 class MediaProxy:
@@ -17,6 +19,9 @@ class MediaProxy:
         self.accepted = 0
         # How many of the next ones are accepted and then reset.
         self.lost = {"uplink": 0, "downlink": 0}
+        # Whether a downlink that is lost or frozen from the start still brings
+        # its first packet.
+        self.first_packet = False
         self.downlink_delay_s = 0.0
         self.bytes_per_s: float | None = None  # of all data still to be passed on
 
@@ -57,15 +62,14 @@ class MediaProxy:
         try:
             if self.lost[pair[0]]:
                 self.lost[pair[0]] -= 1
-                writer.write(await server_reader.readexactly(1))
-                await writer.drain()
+                await self._begin(server_reader, writer, direction)
                 await asyncio.sleep(0.1)
                 raise ConnectionResetError
             if direction != DIR_UPLINK:
                 await asyncio.sleep(self.downlink_delay_s)
             flowing = self._flowing if self._flowing.is_set() else None
-            if flowing is None:  # frozen from the start, but for the handshake's answer
-                writer.write(await server_reader.readexactly(1))
+            if flowing is None:
+                await self._begin(server_reader, writer, direction)
                 flowing = self._flowing
             await asyncio.gather(self._pass(reader, server, flowing),
                                  self._pass(server_reader, writer, flowing))
@@ -76,14 +80,22 @@ class MediaProxy:
             for end in (writer, server):
                 end.transport.abort()
 
+    async def _begin(self, server_reader, writer, direction) -> None:
+        """Pass on the handshake's answer, and the first packet if asked to."""
+        writer.write(await server_reader.readexactly(1))
+        if self.first_packet and direction != DIR_UPLINK:
+            writer.write(encode_packet(await read_packet(server_reader)))
+        await writer.drain()
+
     async def _pass(self, reader, writer, flowing) -> None:
         while data := await reader.read(65536):
             await flowing.wait()
             while data:
-                size = len(data) if self.bytes_per_s is None else max(1, int(self.bytes_per_s / 20))
+                rate = self.bytes_per_s
+                size = len(data) if rate is None else max(1, int(rate / 20))
                 part, data = data[:size], data[size:]
                 writer.write(part)
                 await writer.drain()
-                if data:
-                    await asyncio.sleep(0.05)
+                if rate is not None:
+                    await asyncio.sleep(len(part) / rate)
         raise ConnectionResetError
