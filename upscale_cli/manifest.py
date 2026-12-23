@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
@@ -11,6 +12,7 @@ from typing import Callable, Sequence
 DEFAULT_MAX_HEIGHT = 2159  # inclusive ceiling: skip 4K (>= 2160) and UHD scope (>= 3840w)
 MULTI_MANIFEST_SUFFIX = ".multi.json"
 VALID_CHANNELS = ("rgb", "chroma")
+VALID_CHANNEL_ORDERS = ("rgb", "bgr")
 
 _SCALE_MARKER = re.compile(
     r"(?<!\d)(?:(?P<number_first>[1-9]\d*)x|x(?P<x_first>[1-9]\d*))(?!\d)",
@@ -56,6 +58,24 @@ def _validate_channels(value: object) -> str:
     if not isinstance(value, str) or value not in VALID_CHANNELS:
         raise ValueError(f"channels must be one of {VALID_CHANNELS}, got {value!r}")
     return value
+
+
+def _validate_channel_order(value: object) -> str:
+    if not isinstance(value, str) or value not in VALID_CHANNEL_ORDERS:
+        raise ValueError(f"channel_order must be one of {VALID_CHANNEL_ORDERS}, got {value!r}")
+    return value
+
+
+def _validate_value_range(value: object) -> tuple[float, float]:
+    if (
+        not isinstance(value, (list, tuple))
+        or len(value) != 2
+        or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in value)
+        or not all(abs(v) < math.inf for v in value)  # Python's JSON reads NaN and Infinity
+        or value[0] == value[1]
+    ):
+        raise ValueError(f"value_range must be a list of two different numbers, got {value!r}")
+    return tuple(value)
 
 
 def derived_max_width(max_height: int | None, max_width: int | None = None) -> int | None:
@@ -132,10 +152,18 @@ class ModelManifest:
 
     @classmethod
     def _read(cls, manifest_path: Path) -> "ModelManifest":
-        data = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+        """Parse a sidecar. Raises ``OSError``, or ``ValueError`` naming the
+        file and the field that is wrong."""
+        try:
+            return cls._parse(json.loads(manifest_path.read_text(encoding="utf-8-sig")))
+        except ValueError as err:  # includes malformed JSON and bad UTF-8
+            raise ValueError(f"manifest {manifest_path.name}: {err}") from err
+
+    @classmethod
+    def _parse(cls, data: object) -> "ModelManifest":
         if not isinstance(data, dict):
-            raise ValueError(f"manifest {manifest_path} must be a JSON object")
-        scale_factor = data.get("scale_factor")
+            raise ValueError("must be a JSON object")
+        scale_factor = _validate_positive_bound(data.get("scale_factor"), "scale_factor")
         max_height = (
             _validate_positive_bound(data["max_height"], "max_height")
             if "max_height" in data
@@ -148,8 +176,8 @@ class ModelManifest:
         )
         return cls(
             scale_factor=scale_factor,
-            channel_order=data.get("channel_order", "rgb"),
-            value_range=tuple(data.get("value_range", (0.0, 1.0))),
+            channel_order=_validate_channel_order(data.get("channel_order", "rgb")),
+            value_range=_validate_value_range(data.get("value_range", (0.0, 1.0))),
             max_height=max_height,
             max_width=max_width,
         )

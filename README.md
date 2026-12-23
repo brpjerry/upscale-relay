@@ -158,7 +158,8 @@ filename markers such as `1x`, `3x`/`x3`, `4x`/`x4`), and a `max_height` guard
 of `2159` for >1x upscalers (`null` for 1x models) so 4K and UHD-scope sources
 skip upscaling automatically. An explicit manifest can override any field
 (`{"scale_factor": 2, "channel_order": "rgb", "value_range": [0.0, 1.0], "max_height": 2159}`,
-or `"max_height": null` to disable the ceiling).
+or `"max_height": null` to disable the ceiling). The server skips a model whose
+manifest has an invalid value and logs the file and field.
 On Windows source installs, the desktop client and full GUI tests require
 `mpv-dev/libmpv-2.dll` from an `mpv-dev-x86_64` archive; the server release
 binaries do not. See the exact [Windows setup](docs/CLIENT_WINDOWS.md). Linux
