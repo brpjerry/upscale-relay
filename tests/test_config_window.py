@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -364,6 +365,47 @@ def test_a_server_tab_save_failure_does_not_block_the_folder_tabs(app, tmp_path,
     finally:
         window.release()
         window.deleteLater()
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.skipif(sys.platform == "win32", reason="the settings are in the registry")
+def test_settings_that_cannot_be_written_are_reported_and_save_later(tray, settings, app):
+    settings.require_pairing = False
+    settings.save()
+    file = Path(settings.path)
+    before = file.read_text(encoding="utf-8")
+    tray.open_config()
+    window = tray.config_window
+    tab = window.server_tab
+    tab.port_spin.setValue(9400)
+    tab.pairing_check.setChecked(True)
+    file.chmod(0o400)
+    try:
+        if os.access(file, os.W_OK):
+            pytest.skip("this user can write to a read-only file")
+        assert not _save(window)
+        assert tray.restarts == []
+        result = window.result_label.text()
+        assert "Not saved" in result and str(file) in result
+        assert "Saved server settings" not in result
+        # The edits stay on the form; the tray and a later start use what the file has.
+        assert (tab.port_spin.value(), tab.pairing_check.isChecked()) == (9400, True)
+        assert window.has_changes()
+        assert (settings.port, settings.require_pairing) == (8590, False)
+    finally:
+        file.chmod(0o600)
+    app.processEvents()  # Qt writes in the background what it still holds
+    assert ServerSettings(scope="test-config-window").require_pairing is False
+    assert file.read_text(encoding="utf-8") == before
+
+    try:
+        assert _save(window)
+        assert tray.restarts == [True]
+        assert not window.has_changes()
+        assert "port=9400" in file.read_text(encoding="utf-8")
+        assert "require_pairing=true" in file.read_text(encoding="utf-8")
+    finally:
+        settings.require_pairing = False
 
 
 # Bugs caught: 0, False positives: 0
