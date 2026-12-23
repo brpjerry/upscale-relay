@@ -238,7 +238,7 @@ path mapping remains planned; see
   (PROTOCOL §1.2, desktop and `relay-client`) work now. Add re-attaching a
   media connection that died in a dropout (a new epoch at the playing
   position), resume on Android, and chaos coverage for network outages. Actionable desktop performance warnings,
-  recents, settings/history backup, and fullscreen settings access remain open.
+  recents, and settings/history backup remain open.
 - **Performance/endurance:** continue per-stage profiling, two-hour drift and
   memory tests, quality-tier network measurements, and native crash diagnosis.
 - **Shared mounts:** map a library-relative identity to distinct server and

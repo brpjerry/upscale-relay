@@ -3,11 +3,10 @@
 Updated **2026-12-21**: every desktop entry was rechecked against the code after
 v1.2.0. The Android column still describes the revision below. Discovery,
 history/resume, autoplay, sorting/restoration, subtitle/sync defaults, restart
-continuity, seek previews, optional diagnostics/logging, and session resume
-through a lost control connection are delivered. The remaining gaps include
+continuity, seek previews, optional diagnostics/logging, settings in
+fullscreen, and session resume through a lost control connection are delivered. The remaining gaps include
 reopening a video after its media connections died, a stalled-media check,
-recents, settings/history backup, fullscreen settings access, and actionable
-performance warnings.
+recents, settings/history backup, and actionable performance warnings.
 
 ## Scope and evidence
 
@@ -78,12 +77,6 @@ The sections below list only remaining gaps and intentional platform differences
 | L6 — Export/import settings and history | Provides human-readable JSON backup of connection and playback preferences, recents, and watch history. Import validates data, preserves existing values for absent fields, and reports status. [Backup UI][a-backup-ui], [codec][a-backup-codec]. | **Missing.** Desktop has QSettings persistence but no application export/import commands or portable backup format. [Settings][d-settings], [window controls][d-window]. Copying a platform-specific settings file manually is not the same workflow. |
 | L7 — Preview the selected server file before starting playback | Shows the selected filename plus configured model, quality, framing, and resize filter, with an explicit Play action. [Library detail][a-library-detail]. | **Missing as a browse view.** Desktop's server tree displays names/icons and starts files on double-click; there is no corresponding selection detail panel. [Server tab][d-server-tab], [file activation][d-open]. This Android panel is a selection summary, not a metadata database or thumbnail feature. |
 
-## Player behavior and controls
-
-| ID / feature | Android implementation | Desktop gap and evidence |
-|---|---|---|
-| P5 — Change model/quality/filter without leaving fullscreen | The immersive player includes Model and Playback settings actions. [Player controls][a-player-chrome]. | **Partial.** Desktop supports these settings in windowed playback, but fullscreen hides both the toolbar toggle and the settings sheet. The revealed transport overlay contains tracks, chapters, volume, and playback controls, but no settings opener. [Fullscreen transition][d-fullscreen], [transport construction][d-transport]. |
-
 ## Diagnostics and visible feedback
 
 | ID / feature | Android implementation | Desktop gap and evidence |
@@ -110,7 +103,7 @@ The following should **not** be counted as desktop omissions:
 | Capability | Evidence / qualification |
 |---|---|
 | Local and server-library relay playback, paginated server browsing | Desktop implements both source paths and “Load more.” [Server browsing][d-server-tab], [session start][d-session-start]. Android SAF is its platform's file-access mechanism, not a missing desktop filesystem capability. |
-| Model selection, HEVC quality ladder, fit/cover, resize filter, debanding | Already exposed by desktop, including active-session restarts. P2 and P4 are delivered above; fullscreen access (P5) remains. [Settings panel][d-settings-panel], [settings handlers][d-settings-restart]. |
+| Model selection, HEVC quality ladder, fit/cover, resize filter, debanding | Already exposed by desktop, including active-session restarts. P2 and P4 are delivered above, and P5 with the settings button in the fullscreen control bar. [Settings panel][d-settings-panel], [settings handlers][d-settings-restart]. |
 | Play/pause, volume/mute, seeking, chapters, audio/subtitle selection and delays | Already implemented in desktop. Different icons, keyboard aliases, or screen layouts do not make the underlying controls absent. [Transport][d-transport], [player methods][d-track-selection]. |
 | Muxed server audio/subtitles and verified cached fonts | Implemented on both. Desktop negotiates capabilities, honors confirmed fallback, and prepares fonts before player loading. [Desktop startup][d-session-start], [Android current architecture][a-readme]. |
 | Local fallback | Desktop can switch an active uplink session to the original file at its current position, preserving pause intent. C2 describes the narrower gap in availability after failure. [Fallback][d-fallback]. |
@@ -121,7 +114,7 @@ The following should **not** be counted as desktop omissions:
 ## Interpretation and follow-up
 
 Remaining application work is C2–C4 (recovery and watchdogs), L2/L6/L7
-(recents, backups, and browse detail), P5 (fullscreen settings access), and
+(recents, backups, and browse detail), and
 D1/D4 (actionable performance warnings and progress text in fullscreen). The
 platform features O1–O4 still need desktop-specific product decisions.
 
@@ -199,7 +192,6 @@ verification is recorded in the delivered-items section above.
 [a-player-tests]: https://github.com/brpjerry/upscale-relay-android/blob/8bf834ebaef539e4787ee68fafe86d954de0c7cb/player-mpv/src/test/kotlin/org/upscalerelay/player/mpv/MpvPlayerEngineTest.kt#L43
 [a-video-sync-ui]: https://github.com/brpjerry/upscale-relay-android/blob/8bf834ebaef539e4787ee68fafe86d954de0c7cb/app/src/main/kotlin/org/upscalerelay/android/RelayApp.kt#L1196
 [a-video-sync]: https://github.com/brpjerry/upscale-relay-android/blob/8bf834ebaef539e4787ee68fafe86d954de0c7cb/player-mpv/src/main/kotlin/org/upscalerelay/player/mpv/MpvPlayerEngine.kt#L187
-[a-player-chrome]: https://github.com/brpjerry/upscale-relay-android/blob/8bf834ebaef539e4787ee68fafe86d954de0c7cb/app/src/main/kotlin/org/upscalerelay/android/RelayApp.kt#L1613
 [a-seek-ui]: https://github.com/brpjerry/upscale-relay-android/blob/8bf834ebaef539e4787ee68fafe86d954de0c7cb/app/src/main/kotlin/org/upscalerelay/android/RelayApp.kt#L1829
 [a-player-screen]: https://github.com/brpjerry/upscale-relay-android/blob/8bf834ebaef539e4787ee68fafe86d954de0c7cb/app/src/main/kotlin/org/upscalerelay/android/RelayApp.kt#L1281
 [a-logger]: https://github.com/brpjerry/upscale-relay-android/blob/8bf834ebaef539e4787ee68fafe86d954de0c7cb/app/src/main/kotlin/org/upscalerelay/android/FileLogger.kt

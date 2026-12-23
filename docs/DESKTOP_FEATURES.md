@@ -57,7 +57,9 @@ Local remains usable. The local root directory continues to be remembered.
 ## Playback settings and mpv options
 
 The scrollable settings dock separates Streaming, Video timing, Subtitles,
-Controls, Library, Appearance, and Diagnostics. Model, stream quality, framing, and resize-filter changes restart
+Controls, Library, Appearance, and Diagnostics. It opens from the top bar, and
+in fullscreen from the control bar, over the video. Model, stream quality,
+framing, and resize-filter changes restart
 at the cached playback position while preserving pause intent, audio/subtitle
 choices (including subtitles off), and delays. Rapid changes coalesce; new user
 actions supersede older startup work. Track choices are remapped using type,
@@ -201,6 +203,6 @@ The full Linux suite passed on 2026-09-26: **344 passed, 4 skipped**, using
 Wayland and headless passthrough checks also passed for both sources. This is not
 a new GPU throughput benchmark. Windows playback smoke still needs a Windows
 machine with the documented libmpv DLL; it was not run on this Linux host.
-Actionable performance warnings, fullscreen settings access, recents, and backups
+Actionable performance warnings, recents, and backups
 remain outside these changes; the
 [comparison with Android](DESKTOP_ANDROID_PARITY.md) lists what is still open.
