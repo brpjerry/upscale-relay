@@ -5,6 +5,8 @@ connections for the ones that died, and goes on in a new epoch that the
 client's next seek starts.
 """
 import asyncio
+import threading
+import time
 
 import pytest
 
@@ -379,6 +381,81 @@ def test_a_client_ends_playback_when_nothing_can_be_replaced(source, quick_retri
             assert "reattached" not in playing.events
             if reason == "old-server":
                 assert playing.events == [] and client.source_error is None  # as before
+
+    _run(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_an_upload_lost_while_the_download_is_replaced_is_tried_again(source, quick_retries):
+    async def scenario():
+        async with Playing(source, "uplink") as playing:
+            playing.recover_at(70_000)
+            playing.proxy.cut()
+            playing.proxy.lost_uplinks, playing.proxy.downlink_delay_s = 1, 0.4
+            await playing.proxy.start()
+            assert (await playing.received_epoch(1, 1))[0] == 70_000
+            assert playing.events == ["lost", "reattached"]
+
+    _run(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("late", ["fails", "connects"])
+def test_an_attempt_given_up_on_leaves_the_next_one_alone(source, quick_retries, monkeypatch, late):
+    monkeypatch.setattr(client_module, "RESUME_ATTEMPT_TIMEOUT_S", 1.0)
+    connect, attempts = client_module.socket.create_connection, []
+    second, recovered, over = threading.Event(), threading.Event(), threading.Event()
+
+    def create_connection(*args, **kwargs):
+        attempts.append(args)
+        if len(attempts) == 1:
+            (second if late == "fails" else recovered).wait(20)
+            over.set()
+            if late == "fails":
+                raise ConnectionRefusedError
+        elif late == "fails":
+            second.set()
+            over.wait(20)
+            time.sleep(0.2)  # until the event loop has heard of it
+        return connect(*args, **kwargs)
+
+    async def scenario():
+        async with Playing(source, "server_file") as playing:
+            client = playing.client
+            playing.recover_at(70_000)
+            monkeypatch.setattr(client_module.socket, "create_connection", create_connection)
+            playing.proxy.cut()
+            await playing.proxy.start()
+            assert (await playing.received_epoch(1, 1))[0] == 70_000
+            recovered.set()
+            await _until(over.is_set)
+            await asyncio.sleep(0.3)
+            assert len(attempts) == 2 and playing.events == ["lost", "reattached"]
+            assert client._downlink_socket is not None  # close() can still end the newer one
+
+    _run(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_seek_back_during_an_unnoticed_loss_says_that_it_waits(tmp_path, quick_retries):
+    path = tmp_path / "short.mkv"
+    make_sample(str(path), frames=80, width=64, height=64, fps=10)
+
+    async def scenario():
+        async with Playing(path, "server_file") as playing:
+            client = playing.client
+            playing.recover_at(3_000)
+            while not (await client.downlink_queue().get()).eos:
+                pass
+            playing.proxy.cut()
+            await _until(lambda: client.reattaching)
+            assert playing.events == []
+            await client.seek(target_pts=1_000)
+            await client.seek(target_pts=2_000)
+            assert playing.events == ["lost"]
+            await playing.proxy.start()
+            assert (await playing.received_epoch(3, 1))[0] == 3_000
+            assert playing.events == ["lost", "reattached"]
 
     _run(scenario)
 

@@ -1,6 +1,8 @@
 """A TCP relay in front of a server's media port, to lose its connections."""
 import asyncio
 
+from relay_protocol import DIR_UPLINK, HANDSHAKE_LEN, parse_handshake
+
 
 class MediaProxy:
     """Pass media connections on to ``port`` until told otherwise."""
@@ -11,6 +13,8 @@ class MediaProxy:
         self._listener: asyncio.Server | None = None
         self.port = 0
         self.accepted = 0
+        self.lost_uplinks = 0  # of the next ones, accepted and then reset
+        self.downlink_delay_s = 0.0
 
     async def start(self) -> None:
         self._listener = await asyncio.start_server(self._connected, "127.0.0.1", self.port)
@@ -32,12 +36,21 @@ class MediaProxy:
 
     async def _connected(self, reader, writer) -> None:
         self.accepted += 1
-        handshake = await reader.readexactly(41)
+        handshake = await reader.readexactly(HANDSHAKE_LEN)
+        direction, _token = parse_handshake(handshake)
         server_reader, server = await asyncio.open_connection("127.0.0.1", self._target)
         server.write(handshake)
-        pair = ("uplink" if handshake[6] == 1 else "downlink", writer, server)
+        pair = ("uplink" if direction == DIR_UPLINK else "downlink", writer, server)
         self._pairs.append(pair)
         try:
+            if self.lost_uplinks and direction == DIR_UPLINK:
+                self.lost_uplinks -= 1
+                writer.write(await server_reader.readexactly(1))
+                await writer.drain()
+                await asyncio.sleep(0.1)
+                raise ConnectionResetError
+            if direction != DIR_UPLINK:
+                await asyncio.sleep(self.downlink_delay_s)
             await asyncio.gather(self._pass(reader, server), self._pass(server_reader, writer))
         except (ConnectionError, RuntimeError):
             pass

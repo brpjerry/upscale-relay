@@ -115,11 +115,11 @@ def test_playback_goes_on_near_the_same_position(play, kind, lost):
         cut_at, epoch = window._position_s, client.epoch
         await _until(lambda: window.video_notice.shown)  # it says so, and asks for nothing
         assert window.video_notice.text() == _REATTACHING_NOTE
-        await asyncio.sleep(1.5)
+        await _until(lambda: window._position_s > cut_at + 1.5)  # the buffer plays on
+        reached = window._position_s
         await proxy.start()
         await _until(lambda: client.epoch == epoch + 1 and window._pending_seek_s is None)
-        # The buffer played on for the seconds without a connection.
-        assert cut_at - 1 <= window._position_s <= cut_at + 6
+        assert reached - 0.5 <= window._position_s <= cut_at + 6
         went_on = window._position_s
         await _until(lambda: window._position_s > went_on + 1)
         assert not window.video_notice.shown and errors == []

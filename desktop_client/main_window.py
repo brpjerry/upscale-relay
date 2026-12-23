@@ -2259,10 +2259,13 @@ class MainWindow(DesktopFeatures, QMainWindow):
             asyncio.get_running_loop().call_later(0.25, self._on_media_reattached, client)
             return
         self._clear_media_note()
-        target = self._pending_seek_s if self._pending_seek_s is not None else self._position_s
-        self.client_log.record(
-            "media_reattached", position=target, session=client.session.session_id)
-        asyncio.ensure_future(self._seek_to_seconds(target, announce=False, allow_cache=False))
+
+        async def go_on() -> None:
+            # Read here: the viewer can seek before this task starts.
+            target = self._pending_seek_s if self._pending_seek_s is not None else self._position_s
+            self.client_log.record("media_reattached", position=target)
+            await self._seek_to_seconds(target, announce=False, allow_cache=False)
+        asyncio.ensure_future(go_on())
 
     def _clear_media_note(self) -> None:
         if self.statusBar().currentMessage() == _REATTACHING_NOTE:

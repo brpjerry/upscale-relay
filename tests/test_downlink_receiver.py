@@ -59,7 +59,9 @@ def test_blocking_receiver_handles_large_frames_and_closes_cleanly():
         client.session = SimpleNamespace(media_port=port, downlink_token=token)
         client._downlink_ready = asyncio.get_running_loop().create_future()
         client._downlink_thread = threading.Thread(
-            target=client._downlink_receiver_work, name="relay-downlink-test", daemon=True
+            target=client._downlink_receiver_work,
+            args=(client._downlink_stop, client._downlink_ready),
+            name="relay-downlink-test", daemon=True
         )
         client._downlink_thread.start()
         await asyncio.wait_for(client._downlink_ready, timeout=5)
