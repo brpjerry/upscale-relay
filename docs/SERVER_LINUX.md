@@ -133,8 +133,9 @@ firewall.
 
 ### Reusing held frames (optional)
 
-Animation often holds a drawing for two or three frames. With
-`--reuse-held-frames` in `RELAY_SERVER_ARGS` the server runs the model once for
+Animation often holds a drawing for two or three frames. With **Reuse held
+frames** on the Server tab of the tray's Configure window, or
+`--reuse-held-frames` in `RELAY_SERVER_ARGS`, the server runs the model once for
 such a drawing and sends the result again for the repeats, each at its own time.
 That saves GPU work; `held_frames` in `/status` shows how many frames did not
 need the model.
@@ -197,8 +198,8 @@ the tray controls that service:
   restart or a crash that happened elsewhere.
 - The Server tab edits `RELAY_SERVER_ARGS` in
   `~/.config/upscale-relay/server.env` (execution provider, port, library
-  folders, mDNS, pairing), keeps every other option there, and restarts the
-  unit. The models folder is the unit's and is only shown.
+  folders, reuse of held frames, mDNS, pairing), keeps every other option there,
+  and restarts the unit. The models folder is the unit's and is only shown.
 - The server logs to the journal (`journalctl --user -u upscale-relay-server`).
   The notifications for connecting clients and playback come only from a server
   the tray runs itself.

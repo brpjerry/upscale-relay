@@ -6,7 +6,8 @@ Double-clicking the frozen ``upscale-relay-server-gui.exe`` (or running
 drops an icon in the notification area.
 The tray menu's "Configure…" (or a click on the icon) opens one tabbed window
 (``config_window.py``): Server (execution provider, control port, media library
-folders, models folder, mDNS, pairing, logging, sign-in start; :class:`ServerTab`),
+folders, models folder, reuse of held frames, mDNS, pairing, logging, sign-in
+start; :class:`ServerTab`),
 Presets (``presets_window.py``) and Auto (``auto_tab.py``). Its one Save and
 restart writes every tab's edits and restarts the server in place; only pairing
 codes and revoking a device act at once. The whole
@@ -525,6 +526,7 @@ class ServerController:
                 server_id=server_id,
                 display_mapper=self._display_mapper,
                 pairing=Pairing() if s.require_pairing else None,
+                reuse_held_frames=s.reuse_held_frames,
             )
             server.event_callback = self.event_callback
             try:
@@ -587,6 +589,15 @@ def _folder_row(edit: QLineEdit, dialog: QWidget) -> QWidget:
     button.clicked.connect(browse)
     layout.addWidget(button)
     return row
+
+
+class _Page(QWidget):
+    """The part of a tab that scrolls. The library list takes no height of its
+    own there, so Qt would leave its minimum out where text wraps, and squeeze
+    every row to make up for it."""
+
+    def heightForWidth(self, width: int) -> int:
+        return self.layout().minimumHeightForWidth(width)
 
 
 class _PairingBox(QWidget):
@@ -741,6 +752,7 @@ class ServerTab(QWidget):
         library_buttons.addWidget(self.library_remove_button)
         library_buttons.addStretch(1)
         self.models_edit = QLineEdit()
+        self.held_frames_check = FlatSwitch("Reuse held frames")
         self.mdns_check = FlatSwitch("Advertise on the LAN via mDNS/DNS-SD")
         self.pairing_check = FlatSwitch("Only let in paired devices")
         self.pairing_check.setToolTip(
@@ -757,7 +769,7 @@ class ServerTab(QWidget):
         header.setContentsMargins(4, 8, 4, 0)
         header.setSpacing(10)
         outer.addLayout(header)
-        page = QWidget()
+        page = _Page()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(4, 8, 4, 0)
         layout.setSpacing(10)
@@ -786,6 +798,12 @@ class ServerTab(QWidget):
         layout.addLayout(library_buttons)
         layout.addSpacing(8)
 
+        layout.addWidget(self.held_frames_check)
+        layout.addWidget(_label(
+            "Saves GPU work when animation holds a drawing. Very slow movement can count as a "
+            "repeat, and the lossless quality levels gain almost nothing.",
+            "faint",
+        ))
         layout.addWidget(self.mdns_check)
         layout.addWidget(self.pairing_check)
         layout.addWidget(self.pairing_box)
@@ -815,7 +833,8 @@ class ServerTab(QWidget):
         self.library_list.model().rowsRemoved.connect(self._edited)
         self.models_edit.textChanged.connect(self._edited)
         self.changed.connect(self._show_pairing_box)
-        for switch in (self.mdns_check, self.pairing_check, self.logging_check, self.autostart_check):
+        for switch in (self.held_frames_check, self.mdns_check, self.pairing_check,
+                       self.logging_check, self.autostart_check):
             switch.toggled.connect(self._edited)
 
         # The window's own buttons stay in reach on a small screen.
@@ -838,22 +857,24 @@ class ServerTab(QWidget):
         elif status == "Running":
             self.status_dot.set_state("good")
             if self._service and not self._settings.error:
-                self._show_required_pairing(self._settings.require_pairing)
+                self._show_unit_option("require_pairing", self.pairing_check)
+                self._show_unit_option("reuse_held_frames", self.held_frames_check)
         elif status.startswith("Could not"):
             self.status_dot.set_state("bad")
         else:
             self.status_dot.set_state("text_faint")
 
-    def _show_required_pairing(self, required: bool) -> None:
+    def _show_unit_option(self, key: str, switch: FlatSwitch) -> None:
         """What the running service does, if server.env was edited by hand: the
         form must not claim the opposite. Its other edits stay."""
-        if self._baseline["require_pairing"] == required:
+        on = getattr(self._settings, key)
+        if self._baseline[key] == on:
             return
-        self._baseline["require_pairing"] = required
-        if self.pairing_check.isChecked() == required:
+        self._baseline[key] = on
+        if switch.isChecked() == on:
             self.changed.emit()
         else:
-            self.pairing_check.setChecked(required)
+            switch.setChecked(on)
 
     # -- WindowTab -------------------------------------------------------------
 
@@ -874,6 +895,7 @@ class ServerTab(QWidget):
             self.library_list.clear()
             self.library_list.addItems(s.library_dirs)
             self.models_edit.setText(str(s.models_dir))
+            self.held_frames_check.setChecked(s.reuse_held_frames)
             self.mdns_check.setChecked(s.mdns)
             self.pairing_check.setChecked(s.require_pairing)
             self.logging_check.setChecked(s.file_logging)
@@ -944,9 +966,10 @@ class ServerTab(QWidget):
         s.port = values["port"]
         s.library_dirs = values["library_dirs"]
         s.mdns = values["mdns"]
-        # Never by accident: --require-pairing may have been added by hand meanwhile.
-        if not self._service or values["require_pairing"] != self._baseline["require_pairing"]:
-            s.require_pairing = values["require_pairing"]
+        # Never by accident: the option may have been added by hand meanwhile.
+        for key in ("require_pairing", "reuse_held_frames"):
+            if not self._service or values[key] != self._baseline[key]:
+                setattr(s, key, values[key])
         if not self._service:
             s.models_dir = values["models_dir"]
             s.file_logging = values["file_logging"]
@@ -965,6 +988,7 @@ class ServerTab(QWidget):
         try:
             self.models_edit.setText(str(s.models_dir))  # the unit's, maybe edited by hand
             self.pairing_check.setChecked(s.require_pairing)
+            self.held_frames_check.setChecked(s.reuse_held_frames)
         finally:
             self._loading = False
         return True
@@ -984,6 +1008,7 @@ class ServerTab(QWidget):
                 for index in range(self.library_list.count())
                 if self.library_list.item(index).text().strip()
             ],
+            "reuse_held_frames": self.held_frames_check.isChecked(),
             "mdns": self.mdns_check.isChecked(),
             "require_pairing": self.pairing_check.isChecked(),
             "autostart": self.autostart_check.isChecked() if autostart.is_supported() else None,

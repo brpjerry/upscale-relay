@@ -187,6 +187,7 @@ def _option_parser() -> argparse.ArgumentParser:
     parser.add_argument("--library", action="append")
     parser.add_argument("--no-mdns", action="store_true")
     parser.add_argument("--require-pairing", action="store_true")
+    parser.add_argument("--reuse-held-frames", action="store_true")
     return parser
 
 
@@ -209,6 +210,7 @@ class ServiceSettings:
         self.library_dirs: list[str] = []
         self.mdns = True
         self.require_pairing = False
+        self.reuse_held_frames = False
         self.models_dir = default_models_dir()
         self._models_arg: str | None = None
         self._other: list[str] = []
@@ -235,6 +237,7 @@ class ServiceSettings:
         self.library_dirs = options.library or []
         self.mdns = not options.no_mdns
         self.require_pairing = options.require_pairing
+        self.reuse_held_frames = options.reuse_held_frames
         self._models_arg = options.models_dir
         self.models_dir = options.models_dir or default_models_dir()
         self._other = other
@@ -250,6 +253,8 @@ class ServiceSettings:
             args.append("--no-mdns")
         if self.require_pairing:
             args.append("--require-pairing")
+        if self.reuse_held_frames:
+            args.append("--reuse-held-frames")
         if self._models_arg is not None:
             args += ["--models-dir", self._models_arg]
         return args + self._other

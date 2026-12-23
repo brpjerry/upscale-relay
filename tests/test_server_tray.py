@@ -82,6 +82,7 @@ def settings():
     s.models_dir = "models"
     s.mdns = True
     s.require_pairing = False
+    s.reuse_held_frames = False
     s.file_logging = True
     return s
 
@@ -754,6 +755,33 @@ def test_the_trays_own_server_requires_pairing_only_when_set(app, settings, tmp_
             await controller.stop()
 
     asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+def test_the_held_frames_switch_reaches_the_trays_own_server(app, settings, tmp_path):
+    settings.models_dir = str(tmp_path)
+    settings.port = free_port_pair()
+    settings.mdns = False
+    controller = ServerController(settings)
+
+    async def reuses() -> bool:
+        await controller.start()
+        try:
+            return controller.server.reuse_held_frames
+        finally:
+            await controller.stop()
+
+    settings._qs.remove("server/reuse_held_frames")  # never saved: off
+    tab = ServerTab(settings)
+    try:
+        assert not tab.held_frames_check.isChecked()
+        assert asyncio.run(reuses()) is False
+        tab.held_frames_check.setChecked(True)
+        assert tab.save().saved == ["Saved server settings"]
+        assert ServerSettings(scope="test-server-tray").reuse_held_frames is True
+        assert asyncio.run(reuses()) is True
+    finally:
+        tab.deleteLater()
 
 
 # Bugs caught: 0, False positives: 0
