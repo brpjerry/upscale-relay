@@ -119,12 +119,14 @@ def test_turning_pairing_on_brings_the_code_button_into_view(tray, settings, app
         window.resize(980, 500)
         tab = window.server_tab
         tab.pairing_check.setChecked(True)
-        tab.save()
+        assert _save(window)
         app.processEvents()
         app.processEvents()
         button = tab.pairing_box.code_button
         assert tab.scroll.viewport().rect().contains(
             button.mapTo(tab.scroll.viewport(), button.rect().center()))
+        # And whether the restart worked stays in view.
+        assert window.rect().contains(tab.status_label.mapTo(window, tab.status_label.rect().center()))
     finally:
         settings.require_pairing = False
 

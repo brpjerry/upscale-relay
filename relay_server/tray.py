@@ -653,6 +653,7 @@ class _PairingBox(QWidget):
     # relay-server --revoke.
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self.refresh()
         self._timer.start()
 
     def hideEvent(self, event) -> None:
@@ -749,6 +750,13 @@ class ServerTab(QWidget):
         self.logging_check.setToolTip(str(diagnostics_log_path()))
         self.autostart_check = FlatSwitch(autostart.sign_in_label())
 
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        # Not on the page that scrolls: a restart that failed must be seen.
+        header = QVBoxLayout()
+        header.setContentsMargins(4, 8, 4, 0)
+        header.setSpacing(10)
+        outer.addLayout(header)
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(4, 8, 4, 0)
@@ -759,9 +767,8 @@ class ServerTab(QWidget):
         status_row.addWidget(self.status_dot, 0, Qt.AlignVCenter)
         status_row.addWidget(self.status_label, 1)
         status_row.addWidget(self.busy_spinner, 0, Qt.AlignVCenter)
-        layout.addLayout(status_row)
-        layout.addWidget(self.address_label)
-        layout.addSpacing(8)
+        header.addLayout(status_row)
+        header.addWidget(self.address_label)
 
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
@@ -816,9 +823,7 @@ class ServerTab(QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setWidget(page)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(self.scroll)
+        outer.addWidget(self.scroll, 1)
 
         # Kept on the instance: a wheel turn over the tab must not change a value.
         self._wheel_guard = WheelGuard(self, self.scroll.viewport())
@@ -832,6 +837,9 @@ class ServerTab(QWidget):
             self.status_dot.set_state("warn")
         elif status == "Running":
             self.status_dot.set_state("good")
+            if (self._service and not self.has_changes()
+                    and self.pairing_check.isChecked() != self._settings.require_pairing):
+                self.load()  # changed by hand; the form must not claim the opposite
         elif status.startswith("Could not"):
             self.status_dot.set_state("bad")
         else:

@@ -147,9 +147,9 @@ In the tray app, **Only let in paired devices** on the Server tab does the same.
 Once that is saved, the tab shows the paired devices and a button for a code.
 
 Run these commands as the user the server runs as. They work while the server
-runs, and need no restart. If you changed the server's `XDG_STATE_HOME`, set it
-for them and for the tray app too. With pairing on, `/status` needs a credential
-as well, so a browser no longer shows it.
+runs, and need no restart. If you changed the server's `XDG_STATE_HOME` or
+`UPSCALE_RELAY_LOCK_DIR`, set it for them and for the tray app too. With pairing
+on, `/status` needs a credential as well, so a browser no longer shows it.
 
 Pairing does not encrypt anything. Someone who can listen on the network can read
 a device's credential and use it, so it is no replacement for a trusted network

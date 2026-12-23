@@ -292,6 +292,33 @@ def test_the_address_shown_is_one_that_works(app, env_file, monkeypatch, listen,
 
 
 # Bugs caught: 0, False positives: 0
+def test_an_open_window_shows_what_the_restarted_unit_requires(app, env_file, monkeypatch):
+    tray, _notes = _tray(FakeService(RUNNING), env_file, monkeypatch)
+
+    async def scenario():
+        await _start(tray)
+        TrayApp.open_config(tray)
+        tab = tray.config_window.server_tab
+        for line, required in (("--require-pairing", True), ("", False)):
+            env_file.write_text(f"RELAY_SERVER_ARGS={line}\n")  # edited by hand
+            await tray.restart()
+            assert tab.pairing_check.isChecked() is required
+            assert tab.pairing_box.isHidden() is not required and not tab.has_changes()
+        tab.port_spin.setValue(9200)
+        env_file.write_text("RELAY_SERVER_ARGS=--require-pairing\n")
+        await tray.restart()
+        assert tab.port_spin.value() == 9200  # not saved yet, and not lost
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        tray.config_window.release()
+        tray.config_window.close()
+        tray.config_window.deleteLater()
+        tray.tray.hide()
+
+
+# Bugs caught: 0, False positives: 0
 def test_requiring_pairing_is_an_option_of_the_unit(app, env_file):
     env_file.write_text("RELAY_SERVER_ARGS=--require-pairing\n")
     tab = ServerTab(ServiceSettings(env_file))
