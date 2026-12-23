@@ -176,12 +176,15 @@ Additive: no protocol version change.
 4. With the control connection lost as well, the client resumes the session
    first: the `seek` needs a control connection. The order in which the
    connections were lost does not matter.
-5. A session waits for its replacement as long as the client reports buffered
-   video, and 90 s from then on, counted from when the server has video it
-   cannot deliver. Then it is closed as a stalled downlink; every other session
-   is after 30 s. A client that cannot get a connection accepted should give up
-   within 60 s of having a control connection, end the playback with an error
-   and keep the position.
+5. A session with video that it cannot deliver waits for its replacement as
+   long as the client reports buffered video, and 90 s from then on. Then it is
+   closed as a stalled downlink; every other session is after 30 s. A resumed
+   control connection starts the 90 s again, and reports that stop can add up
+   to 45 s, in which the server notices that the control connection is dead. A
+   session with nothing left to deliver has no such limit and lives as long as
+   its control connection. A client that cannot get a connection accepted should
+   give up within 60 s of having a control connection, end the playback with an
+   error and keep the position.
 
 Design invariants:
 - **Video PTS is never rewritten.** Outer packet timestamps and pipeline video

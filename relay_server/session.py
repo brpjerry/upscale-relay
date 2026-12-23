@@ -246,7 +246,7 @@ class Session:
         holds (PROTOCOL §1.3): the client lost it, and this end has not
         noticed. Only a holder of the session's media token gets here.
         """
-        if self.state == State.CLOSED or self._close_task is not None:
+        if self.state == State.CLOSED or self._closing.is_set():
             return False
         previous = self._media_connections.get(direction)
         if previous is not None:
@@ -329,8 +329,9 @@ class Session:
         self.ws = ws
         # A downlink still blocked from the dropout gets a fresh stall
         # window: TCP backs its retransmissions off, and may take a while to
-        # drain once the network is back.
-        self._stall_grace_until = time.monotonic() + 30.0
+        # drain once the network is back. A client whose downlink is gone gets
+        # all of its time to replace it.
+        self._stall_grace_until = time.monotonic() + REATTACH_WINDOW_S
         if self.pipeline is not None:
             self.pipeline.client_detached = False
 
@@ -427,9 +428,13 @@ class Session:
                 delivery.cancel()
 
     def _plays_from_buffer(self) -> bool:
-        """The client can replace a lost downlink and has yet to miss it."""
+        """The client can replace a lost downlink and has yet to miss it.
+
+        A paused client's last report stays above zero for ever, so it counts
+        only while a live client could have sent it."""
         return (self.resume_token is not None and self.pipeline is not None
-                and self.pipeline.buffered_ms_now() > 0)
+                and self.pipeline.buffered_ms_now() > 0
+                and time.monotonic() - self.last_buffer_report < _DETACH_WAIT_S)
 
     async def _progress_keepalive(self, stage: str, message: str,
                                   done: asyncio.Event) -> None:

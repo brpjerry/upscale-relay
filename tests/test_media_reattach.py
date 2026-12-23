@@ -61,8 +61,18 @@ class Playing:
         return self
 
     async def __aexit__(self, *_exc):
-        await self.client.close()
-        await self.server.stop()
+        try:
+            await self.client.close()
+        finally:
+            for writer in self.writers:
+                writer.close()
+            await self.server.stop()
+            await asyncio.gather(
+                *(writer.wait_closed() for writer in self.writers), return_exceptions=True)
+
+    def lose_downlink(self):
+        self.session.down_q._maxsize = 1  # no room: the next chunk already waits
+        self.session._media_connections[DIR_DOWNLINK][0].transport.abort()
 
     async def attach(self, direction):
         """A media connection of this test's own: (reader, writer, reply)."""
@@ -78,6 +88,7 @@ class Playing:
         if self.info.uplink_token is not None:
             _reader, writer, reply = await self.attach(DIR_UPLINK)
             assert reply == b"\x00"
+            self.writers.append(self.client._uplink_writer)
             self.client._uplink_writer = writer
         reader, _writer, reply = await self.attach(DIR_DOWNLINK)
         assert reply == b"\x00"
@@ -115,7 +126,7 @@ def test_replaced_connections_go_on_at_the_position_of_the_next_seek(source, kin
             await client.seek(target_pts=60_000)
             packets, pts = await _epoch_pts(reader, 2)
             assert packets[0].discontinuity and {packet.epoch for packet in packets} == {1}
-            assert pts[0] == 60_000 and pts == sorted(set(pts))
+            assert pts[:10] == list(range(60_000, 61_000, 100)) and len(pts) == len(set(pts))
             assert playing.server.sessions[playing.info.session_id] is session
             assert session.downlink_attached and len(session._media_connections) == (
                 2 if kind == "uplink" else 1)
@@ -133,7 +144,9 @@ def test_a_seek_sent_before_the_replacement_does_not_start_its_stream(source):
     async def scenario():
         async with Playing(source, "server_file") as playing:
             await playing.client.seek(target_pts=30_000)
+            given_up = await playing.attach_all()  # replaced in turn
             reader = await playing.attach_all()
+            assert await given_up.read() == b""
             with pytest.raises(asyncio.TimeoutError):
                 await asyncio.wait_for(read_packet(reader), 0.5)
             await playing.client.seek(target_pts=40_000)
@@ -153,9 +166,9 @@ def test_a_replacement_uplink_brings_nothing_of_the_interrupted_epoch(source, mo
             monkeypatch.setattr(playing.session.pipeline, "feed", lambda pkt: fed.append(pkt.epoch))
             await playing.attach_all()
             fed.clear()
-            await playing.client.start_uplink()  # epoch 0, from the start of the file
-            await asyncio.sleep(0.5)
-            assert fed == []
+            await playing.client.start_uplink(from_pts=0)  # epoch 0 once more
+            await playing.client._uplink_task
+            assert playing.client.source_error is None and fed == []
             await playing.client.seek(target_pts=30_000)
             await _until(lambda: fed)
             assert set(fed) == {1}
@@ -183,8 +196,7 @@ def test_a_session_waits_for_its_replacement_only_when_one_can_come(source, monk
     async def scenario():
         async with Playing(source, "server_file", resume=resume) as playing:
             session, client = playing.session, playing.client
-            session.down_q._maxsize = 1  # no room: the next chunk already waits
-            session._media_connections[DIR_DOWNLINK][0].transport.abort()
+            playing.lose_downlink()
             now = asyncio.get_running_loop().time
             if resume:
                 # As long as the player has video left, the session is not at
@@ -199,5 +211,52 @@ def test_a_session_waits_for_its_replacement_only_when_one_can_come(source, monk
             await asyncio.wait_for(session.closing.wait(), 10)
             waited = now() - started
             assert (waited > 2.0) is resume
+
+    _run(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_taken_over_session_waits_the_whole_time_again(source, monkeypatch):
+    monkeypatch.setattr(session_module, "REATTACH_WINDOW_S", 2.5)
+
+    async def scenario():
+        async with Playing(source, "server_file") as playing:
+            session, playing.client.buffered_ms = playing.session, 0
+            playing.lose_downlink()
+            await asyncio.sleep(2)
+            session.attach(session.ws)  # before the server noticed that the old one is dead
+            started = asyncio.get_running_loop().time()
+            await asyncio.wait_for(session.closing.wait(), 10)
+            assert asyncio.get_running_loop().time() - started > 2.0
+
+    _run(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_paused_player_keeps_its_session_only_while_it_reports(source, monkeypatch):
+    monkeypatch.setattr(session_module, "REATTACH_WINDOW_S", 1.0)
+    monkeypatch.setattr(session_module, "_DETACH_WAIT_S", 1.0)
+
+    async def scenario():
+        async with Playing(source, "server_file") as playing:
+            client, session = playing.client, playing.session
+            client.buffered_ms = 2000
+            await client.pause()
+            playing.lose_downlink()
+            await asyncio.sleep(4)
+            assert not session.closing.is_set()
+            client._report_task.cancel()  # its control connection stays alive
+            await asyncio.wait_for(session.closing.wait(), 10)
+
+    _run(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_session_about_to_close_accepts_no_replacement(source):
+    async def scenario():
+        async with Playing(source, "server_file") as playing:
+            playing.session.mark_closing()
+            _reader, _writer, reply = await playing.attach(DIR_DOWNLINK)
+            assert reply == b"\x01"
 
     _run(scenario)
