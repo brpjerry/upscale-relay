@@ -118,12 +118,24 @@ _DAMAGED_PACKET_ERRORS = (
 # costs next to nothing, so an undecodable source still gets there quickly.
 MAX_REFUSED_PACKETS = 1000
 _DROP_LOG_INTERVAL_S = 10.0
+# FFmpeg's decoder named like the format decodes only on a GPU for these.
+# A client may still send that name (Android does), so software decoding takes
+# the first of these that the build has.
+_SOFTWARE_DECODERS = {"av1": ("libdav1d", "libaom-av1")}
 
 
 def _remember(pending: dict, pts: int, value) -> None:
     if len(pending) >= _PENDING_HDR_LIMIT:
         pending.pop(next(iter(pending)))
     pending[pts] = value
+
+
+def _software_decoder(codec: str) -> str:
+    """The FFmpeg decoder that decodes ``open_session.video.codec`` in software."""
+    for name in _SOFTWARE_DECODERS.get(codec, ()):
+        with contextlib.suppress(av.codec.codec.UnknownCodecError):
+            return av.Codec(name, "r").name
+    return codec
 
 
 def output_bit_depth(request: str | None, color: VideoColor | None) -> int:
@@ -838,7 +850,7 @@ class Pipeline:
             except Exception:
                 self._hw_decode_failed = True
                 log.info("NVDEC unavailable for %s; using software decode", self.video.codec)
-        ctx = av.CodecContext.create(self.video.codec, "r")
+        ctx = av.CodecContext.create(_software_decoder(self.video.codec), "r")
         self._describe_source(ctx)
         # Threaded software decode is OPT-IN (RELAY_DECODE_THREADS=1): with
         # PyAV 18's bundled ffmpeg 8, frame-threaded decode under sustained
