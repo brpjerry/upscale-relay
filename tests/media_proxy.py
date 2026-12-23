@@ -15,8 +15,10 @@ class MediaProxy:
         self._listener: asyncio.Server | None = None
         self.port = 0
         self.accepted = 0
-        self.lost_uplinks = 0  # of the next ones, accepted and then reset
+        # How many of the next ones are accepted and then reset.
+        self.lost = {"uplink": 0, "downlink": 0}
         self.downlink_delay_s = 0.0
+        self.bytes_per_s: float | None = None  # of all data still to be passed on
 
     async def start(self) -> None:
         self._listener = await asyncio.start_server(self._connected, "127.0.0.1", self.port)
@@ -53,8 +55,8 @@ class MediaProxy:
         pair = ("uplink" if direction == DIR_UPLINK else "downlink", writer, server)
         self._pairs.append(pair)
         try:
-            if self.lost_uplinks and direction == DIR_UPLINK:
-                self.lost_uplinks -= 1
+            if self.lost[pair[0]]:
+                self.lost[pair[0]] -= 1
                 writer.write(await server_reader.readexactly(1))
                 await writer.drain()
                 await asyncio.sleep(0.1)
@@ -74,10 +76,14 @@ class MediaProxy:
             for end in (writer, server):
                 end.transport.abort()
 
-    @staticmethod
-    async def _pass(reader, writer, flowing) -> None:
+    async def _pass(self, reader, writer, flowing) -> None:
         while data := await reader.read(65536):
             await flowing.wait()
-            writer.write(data)
-            await writer.drain()
+            while data:
+                size = len(data) if self.bytes_per_s is None else max(1, int(self.bytes_per_s / 20))
+                part, data = data[:size], data[size:]
+                writer.write(part)
+                await writer.drain()
+                if data:
+                    await asyncio.sleep(0.05)
         raise ConnectionResetError

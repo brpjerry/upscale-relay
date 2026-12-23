@@ -88,8 +88,9 @@ second. If the video connection stays away for 60 seconds while the control
 connection is there, playback ends with an error. The position is saved as after
 any other end: opening the video again resumes there by the rules for resuming.
 A video connection that stays open but brings nothing for 15 seconds, while the
-player waits for it, is replaced in the same way. With a server older than this
-feature a lost connection ends playback at once, as before.
+player waits for it, is replaced in the same way; the first video after opening
+has 60 seconds. With a server older than this feature, a lost video connection
+ends playback at once, and a silent one leaves the player waiting, as before.
 
 ## Playback settings and mpv options
 
@@ -240,6 +241,6 @@ The full Linux suite passed on 2026-09-26: **344 passed, 4 skipped**, using
 Wayland and headless passthrough checks also passed for both sources. This is not
 a new GPU throughput benchmark. Windows playback smoke still needs a Windows
 machine with the documented libmpv DLL; it was not run on this Linux host.
-Actionable performance warnings, recents, and backups
+Warnings about dropped frames, recents, and backups
 remain outside these changes; the
 [comparison with Android](DESKTOP_ANDROID_PARITY.md) lists what is still open.
