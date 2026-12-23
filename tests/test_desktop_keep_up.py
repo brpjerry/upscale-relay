@@ -113,6 +113,9 @@ def test_a_lost_control_connection_starts_the_measurement_over(window, monkeypat
         window._on_control_resuming(window.client)
         stream.play(14)  # still connected when the player looks, or again already
         assert not window.video_notice.shown
+        window.client.resuming = True  # connected for an attempt, in vain so far
+        stream.play(120)
+        assert not window.video_notice.shown
 
     asyncio.run(scenario())
 
