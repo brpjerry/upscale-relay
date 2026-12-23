@@ -149,9 +149,10 @@ as absolute timestamps, buffering, stream timeout, and the hardware decode
 mode are application-controlled.
 
 Scrubbing displays the proposed timestamp and signed delta. Release commits one
-seek; Escape or loss of slider focus cancels it. The **−10 s / +10 s** buttons,
-keyboard seeking, and chapter markers use the same bounded seek path. Proposed
-timestamps do not replace actual playback progress in history.
+seek; Escape or loss of slider focus cancels it. The two skip buttons move by
+the **Skip amount** in the settings, 85 seconds by default. They, keyboard
+seeking, and chapter markers use the same bounded seek path. Proposed timestamps
+do not replace actual playback progress in history.
 
 ## Diagnostics and logs
 
