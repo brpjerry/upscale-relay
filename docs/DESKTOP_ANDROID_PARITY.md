@@ -6,8 +6,8 @@ history/resume, autoplay, sorting/restoration, subtitle/sync defaults, restart
 continuity, seek previews, optional diagnostics/logging, settings in
 fullscreen, playback through lost control and media connections, and the message
 that a stream does not keep up are delivered. The remaining gaps include
-reopening a video after its session was lost, a stalled-media check, recents,
-and settings/history backup.
+reopening a video after its session was lost, recents, and settings/history
+backup.
 
 ## Scope and evidence
 
@@ -67,7 +67,7 @@ The sections below list only remaining gaps and intentional platform differences
 | ID / feature | Android implementation | Desktop gap and evidence |
 |---|---|---|
 | C2 — Automatic reconnect and playback resume | Classifies recoverable failures, retries with exponential backoff, reopens the same local/server source at its captured position, and exposes recovery status, cancellation, and local fallback. The policy allows up to six attempts, with a 60-second eligibility budget and delays capped at eight seconds. It also reconnects the library while browsing and reacts to restored connectivity/foregrounding. [Recovery flow][a-recovery], [policy][a-reconnect-policy], [recovery UI][a-recovery-ui]. | **Partial.** With a server that offers session resume, a session outlives a lost control connection: playback goes on from what is buffered while the client reconnects with backoff, and it takes the session over again if it gets through before the server gives it up ([protocol §1.2](PROTOCOL.md)). A lost media connection is replaced in the same way for up to 60 seconds, and the video goes on at the position on screen ([protocol §1.3](PROTOCOL.md)). When the connection is lost while nothing plays, the client tries to reconnect three times; after that the user has to connect again. What is missing is everything after that: when the session itself is gone (a restarted server) or could not be resumed, playback ends with an error, nothing reopens the video at its saved position, and “Play locally” is no longer offered. [Resume][d-control], [connection loss, failure and teardown][d-teardown]. |
-| C3 — Detect a live connection that has stopped producing playable media | Uses WebSocket pings, a startup/seek watchdog that fails after 60 seconds without playable media or advancing subtitle-index progress, and a playback watchdog for 15 seconds without incoming bytes while the player is starved. These feed the recovery/error flow. [Control configuration][a-control], [startup/seek watchdog][a-seek-watchdog], [playback watchdog][a-watchdogs]. | **Partial.** Both ends ping a control WebSocket that has been silent for 20 seconds, and a missed pong starts the recovery above. Requests and opening have timeouts and progress callbacks. There is still no deadline for playable media: the downlink socket blocks without a read timeout, so a live connection that stops delivering leaves the player buffering indefinitely, after a seek as well as in steady playback. A healthy user pause must remain exempt from any future watchdog. [Control/requests][d-control], [receiver][d-receiver], [seek][d-seek], [consumer][d-consumer]. |
+| C3 — Detect a live connection that has stopped producing playable media | Uses WebSocket pings, a startup/seek watchdog that fails after 60 seconds without playable media or advancing subtitle-index progress, and a playback watchdog for 15 seconds without incoming bytes while the player is starved. These feed the recovery/error flow. [Control configuration][a-control], [startup/seek watchdog][a-seek-watchdog], [playback watchdog][a-watchdogs]. | **Delivered.** Both ends ping a control WebSocket that has been silent for 20 seconds, and a missed pong starts the recovery above. Requests and opening have timeouts and progress callbacks. When the player has run dry and is not paused, 15 seconds without media bytes or seek progress (60 before a session's first video) start the replacement of the media connections above; silence on the new ones too ends playback with an error. Against a server without `media_reattach` the player still waits. [Control/requests][d-control], [receiver][d-receiver], [seek][d-seek], [consumer][d-consumer]. |
 | C4 — Repair a large A/V synchronization gap automatically | In steady playback, a residual A/V error of at least two seconds can trigger a new epoch at the audio position, with a cooldown. This addresses gaps after Android Surface/background transitions and uses residual synchronization error so deliberate audio delay is not treated as a fault. [Watchdogs][a-watchdogs]. | **Missing as application-level recovery.** Desktop displays drift and relies on mpv's normal synchronization; it has no comparable corrective relay seek. [Stats loop][d-stats]. This is a robustness difference, not evidence that desktop needs Android's exact thresholds or suffers the same Surface problem. |
 
 ## Library, history, and preferences
@@ -114,7 +114,7 @@ The following should **not** be counted as desktop omissions:
 
 ## Interpretation and follow-up
 
-Remaining application work is C2–C4 (recovery and watchdogs), L2/L6/L7
+Remaining application work is C2 and C4 (recovery), L2/L6/L7
 (recents, backups, and browse detail), and
 D4 (progress text in fullscreen). The platform features O1–O4 still need
 desktop-specific product decisions.

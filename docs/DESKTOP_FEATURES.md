@@ -76,7 +76,9 @@ seek, and a line over the video says so if reconnecting takes more than a
 second. If the video connection stays away for 60 seconds while the control
 connection is there, playback ends with an error. The position is saved as after
 any other end: opening the video again resumes there by the rules for resuming.
-With a server older than this feature playback ends at once, as before.
+A video connection that stays open but brings nothing for 15 seconds, while the
+player waits for it, is replaced in the same way. With a server older than this
+feature a lost connection ends playback at once, as before.
 
 ## Playback settings and mpv options
 

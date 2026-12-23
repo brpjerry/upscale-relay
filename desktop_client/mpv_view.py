@@ -2184,6 +2184,7 @@ class MpvPlayerView(QOpenGLWidget):
             if self._reloading:
                 if self.client is not None:
                     self.client.buffered_ms = 0
+                    self.client.starved = not self._caller_paused  # a seek's first bytes
                 continue
             # Observed values (see _OBSERVED_PROPERTIES), not synchronous
             # reads. They stay live while paused: buffered_ms must keep
@@ -2217,6 +2218,13 @@ class MpvPlayerView(QOpenGLWidget):
             buffered_ms = mpv_buffered_ms + pre_mpv_ms
             if self.client is not None:
                 self.client.buffered_ms = buffered_ms
+                # Not while only a slow external file holds the epoch: then
+                # the server is silent because the buffer is full.
+                self.client.starved = (
+                    (buffering or not (self._restart_seen and self._prebuffer_ready))
+                    and not self._caller_paused
+                    and self._relay_eos_epoch is None and not self._local_playback
+                )
                 # Keep the server filling the cache, however long that is at
                 # this stream's bitrate; until mpv holds a usable sample, the
                 # session keeps the target it has. Bytes and duration from

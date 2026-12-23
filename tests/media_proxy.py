@@ -10,6 +10,8 @@ class MediaProxy:
     def __init__(self, port: int):
         self._target = port
         self._pairs: list[tuple[str, asyncio.StreamWriter, asyncio.StreamWriter]] = []
+        self._flowing = asyncio.Event()  # of the connections made from now on
+        self._flowing.set()
         self._listener: asyncio.Server | None = None
         self.port = 0
         self.accepted = 0
@@ -34,6 +36,14 @@ class MediaProxy:
                 client.transport.abort()
                 server.transport.abort()
 
+    def freeze(self, *, later: bool = False) -> None:
+        """Pass nothing on any more without closing anything, for the
+        connections there are and (``later``) for new ones."""
+        self._flowing.clear()
+        if not later:
+            self._flowing = asyncio.Event()
+            self._flowing.set()
+
     async def _connected(self, reader, writer) -> None:
         self.accepted += 1
         handshake = await reader.readexactly(HANDSHAKE_LEN)
@@ -51,7 +61,12 @@ class MediaProxy:
                 raise ConnectionResetError
             if direction != DIR_UPLINK:
                 await asyncio.sleep(self.downlink_delay_s)
-            await asyncio.gather(self._pass(reader, server), self._pass(server_reader, writer))
+            flowing = self._flowing if self._flowing.is_set() else None
+            if flowing is None:  # frozen from the start, but for the handshake's answer
+                writer.write(await server_reader.readexactly(1))
+                flowing = self._flowing
+            await asyncio.gather(self._pass(reader, server, flowing),
+                                 self._pass(server_reader, writer, flowing))
         except (ConnectionError, RuntimeError):
             pass
         finally:
@@ -60,8 +75,9 @@ class MediaProxy:
                 end.transport.abort()
 
     @staticmethod
-    async def _pass(reader, writer) -> None:
+    async def _pass(reader, writer, flowing) -> None:
         while data := await reader.read(65536):
+            await flowing.wait()
             writer.write(data)
             await writer.drain()
         raise ConnectionResetError
