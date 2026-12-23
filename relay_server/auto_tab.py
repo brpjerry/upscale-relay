@@ -3,9 +3,10 @@
 The table is an ordered list of ranges, each "Up to [N] lines → [model]",
 ending with "Above → [model]". Each dropdown offers Passthrough, the presets
 the window holds in memory (unsaved new and renamed ones included, so the
-Presets tab's edits show here at once) and the folder's ``.onnx`` models. A
-range whose model is not among them keeps its place and reads
-``<name> (missing)`` with the server's wording in the note.
+Presets tab's edits show here at once) and the folder's ``.onnx`` models that
+the server can use. A range whose model is not among them keeps its place and
+reads ``<name> (missing)``, or ``<name> (settings file is wrong)``, with the
+server's wording in the note.
 
 The rules are ``upscale_cli.auto_config``'s, shared with the server and
 ``upscale-cli auto``: an untouched table never rewrites ``auto.json``; an
@@ -18,7 +19,6 @@ empty table.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -36,7 +36,6 @@ from PySide6.QtWidgets import (
 
 from desktop_client.widgets import WheelGuard
 from upscale_cli.auto_config import (
-    AUTO_MODEL_NAME,
     INVALID_MESSAGE,
     PASSTHROUGH_MODEL_NAME,
     AutoConfig,
@@ -49,7 +48,7 @@ from upscale_cli.auto_config import (
     set_range,
     write_auto_config,
 )
-from upscale_cli.preset_store import PresetState, PresetStore
+from upscale_cli.preset_store import RESERVED_NAMES, PresetStore
 
 from .presets_window import PresetsTab, TabSaveReport
 
@@ -225,20 +224,13 @@ class AutoTab(QWidget):
 
     def _scan_models(self) -> list[str]:
         # The server reserves "Auto" and "passthrough" (offered separately).
-        stems = (path.stem for path in Path(self.models_dir).glob("*.onnx"))
-        return sorted(
-            (stem for stem in stems if stem not in (AUTO_MODEL_NAME, PASSTHROUGH_MODEL_NAME)),
-            key=str.casefold,
-        )
+        models, _presets = PresetStore(self.models_dir).available()
+        return sorted(models.difference(RESERVED_NAMES), key=str.casefold)
 
     def _disk_available(self) -> set[str]:
-        """Names the server would find in the folder now (``discover_models``:
-        models plus presets that load with every stage model present)."""
-        store = PresetStore(self.models_dir)
-        return set(self._model_names) | {
-            entry.name for entry in store.list_presets()
-            if entry.state is PresetState.OK and not store.validate(entry.draft, other_presets=())
-        }
+        """Names the server would find in the folder now (``discover_models``)."""
+        models, presets = PresetStore(self.models_dir).available()
+        return models | presets
 
     def _next_bound(self) -> int | None:
         top = max((r.max_height for r in self.ranges if r.max_height is not None), default=0)
@@ -344,7 +336,7 @@ class AutoTab(QWidget):
 
     def _refresh_choices(self) -> None:
         """Refill every dropdown from the current presets and models, keeping
-        each range's model (shown as ``(missing)`` when it is not offered)."""
+        each range's model (with why, when it is not offered)."""
         if self.models_dir is None:
             self._update_note()
             return
@@ -357,7 +349,9 @@ class AutoTab(QWidget):
                 for name in choices:
                     row.combo.addItem(model_label(name), name)
                 if current is not None and current not in choices:
-                    row.combo.insertItem(0, f"{current} (missing)", current)
+                    wrong = PresetStore(self.models_dir).model_error(current)
+                    why = "settings file is wrong" if wrong else "missing"
+                    row.combo.insertItem(0, f"{current} ({why})", current)
                 row.combo.setCurrentIndex(max(row.combo.findData(current), 0))
             finally:
                 row.combo.blockSignals(blocked)

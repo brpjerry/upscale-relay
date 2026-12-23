@@ -362,6 +362,35 @@ class PresetStore:
                 missing.append(stage.model)
         return missing
 
+    def available(self) -> tuple[set[str], set[str]]:
+        """Single models and presets the server would advertise
+        (``discover_models``), without writing sidecars.
+
+        Presets also need every stage's sidecar readable and chroma stages on
+        1x models, as ``load_model_spec`` requires.
+        """
+        models = {path.stem for path in self.models_dir.glob("*.onnx") if _model_usable(path)}
+        presets = {
+            entry.name for entry in self.list_presets()
+            if entry.state is PresetState.OK and all(
+                _model_usable(self.models_dir / stage.model, chroma=stage.channels == "chroma")
+                for stage in entry.draft.stages
+            )
+        }
+        return models, presets
+
+    def model_error(self, name: str) -> str | None:
+        """What is wrong with the sidecar that makes the server skip the
+        single model ``name``; ``None`` if it is usable or not there."""
+        path = self.models_dir / f"{name}.onnx"
+        if not path.is_file():
+            return None
+        try:
+            read_model_scale(path)
+        except (OSError, ValueError, TypeError) as err:
+            return str(err)
+        return None
+
     # -- validation ----------------------------------------------------
 
     def validate(
@@ -575,6 +604,15 @@ def read_model_scale(model_path: str | Path) -> int | None:
     if sidecar.exists():
         return ModelManifest._read(sidecar).scale_factor
     return ModelManifest.generated_for(path).scale_factor
+
+
+def _model_usable(path: Path, *, chroma: bool = False) -> bool:
+    """True when the server can load the model (a chroma stage also needs 1x)."""
+    try:
+        scale = read_model_scale(path)
+    except (OSError, ValueError, TypeError):
+        return False
+    return scale == 1 or not chroma
 
 
 def _load_draft(path: Path) -> PresetDraft | None:

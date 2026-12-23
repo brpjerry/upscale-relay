@@ -43,7 +43,6 @@ from .preset_store import (
     StageDraft,
     default_models_dir,
     parse_limit,
-    read_model_scale,
 )
 
 RESTART_NOTE = "restart the server to apply"
@@ -278,37 +277,8 @@ def _save(store: PresetStore, draft: PresetDraft, done: str) -> None:
     _report(store, store.save(draft), done, draft)
 
 
-def _model_usable(path: Path, *, chroma: bool = False) -> bool:
-    """True when the server can load the model (a chroma stage also needs 1x)."""
-    try:
-        scale = read_model_scale(path)
-    except (OSError, ValueError, TypeError):
-        return False
-    return scale == 1 or not chroma
-
-
-def _available_by_kind(store: PresetStore) -> tuple[set[str], set[str]]:
-    """Single models and presets the server would advertise (``discover_models``),
-    without writing sidecars.
-
-    Presets also need every stage's sidecar readable and chroma stages on 1x
-    models, as ``load_model_spec`` requires.
-    """
-    models = {path.stem for path in store.models_dir.glob("*.onnx") if _model_usable(path)}
-    presets = set()
-    for entry in store.list_presets():
-        if entry.state is not PresetState.OK:
-            continue
-        if all(
-            _model_usable(store.models_dir / stage.model, chroma=stage.channels == "chroma")
-            for stage in entry.draft.stages
-        ):
-            presets.add(entry.name)
-    return models, presets
-
-
 def _available_models(store: PresetStore) -> set[str]:
-    models, presets = _available_by_kind(store)
+    models, presets = store.available()
     return models | presets
 
 
@@ -464,12 +434,15 @@ def _range_label(config: AutoConfig, index: int) -> str:
     return "every source height"
 
 
-def _print_table(config: AutoConfig, available: set[str]) -> None:
+def _print_table(config: AutoConfig, available: set[str], models_dir: Path) -> None:
+    store = PresetStore(models_dir)
     labels = [_range_label(config, i) for i in range(len(config.ranges))]
     width = max(len(label) for label in labels)
     for label, entry in zip(labels, config.ranges):
-        missing = entry.model != PASSTHROUGH_MODEL_NAME and entry.model not in available
-        print(f"  {label:<{width}}  {entry.model}" + ("  (missing)" if missing else ""))
+        note = ""
+        if entry.model != PASSTHROUGH_MODEL_NAME and entry.model not in available:
+            note = "  (settings file is wrong)" if store.model_error(entry.model) else "  (missing)"
+        print(f"  {label:<{width}}  {entry.model}{note}")
 
 
 def _load_table(models_dir: Path) -> AutoConfig:
@@ -521,7 +494,7 @@ def _write_table(models_dir: Path, old: AutoConfig, new: AutoConfig, available: 
         print("removed auto.json (Auto disabled)")
     else:
         print("auto.json:")
-        _print_table(new, available)
+        _print_table(new, available, models_dir)
         for message in missing_model_messages(new, available, models_dir):
             print(f"warning: {message}")
     print(RESTART_NOTE)
@@ -535,7 +508,7 @@ def _auto_show(models_dir: Path, args: argparse.Namespace) -> None:
         return
     if status.config is not None:
         print(f"{auto_config_path(models_dir)}:")
-        _print_table(status.config, available)
+        _print_table(status.config, available, models_dir)
     if status.enabled:
         print("Auto is enabled")
     for message in status.messages:
@@ -544,7 +517,7 @@ def _auto_show(models_dir: Path, args: argparse.Namespace) -> None:
 
 def _auto_set(models_dir: Path, args: argparse.Namespace) -> None:
     store = PresetStore(models_dir)
-    models, presets = _available_by_kind(store)
+    models, presets = store.available()
     available = models | presets
     config = _load_table(models_dir)
     model = _auto_model(args.model, models, presets, store)
