@@ -323,6 +323,7 @@ def test_sessions_that_did_not_ask_for_resume_end_with_their_connection(source, 
         try:
             client, info = await _playing_client(server, source, resume=asked)
             assert client.capabilities["session_resume"] is (grace > 0)
+            assert client.capabilities["media_reattach"] is (grace > 0)
             assert info.resume_token is None and info.resume_grace_s is None
             lost = []
             client.on_disconnected = lambda: lost.append(True)

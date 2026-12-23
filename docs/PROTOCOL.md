@@ -135,16 +135,56 @@ its session through one instead. Additive: no protocol version change.
    through §1.1 step 0.
 
 A session therefore survives a dropout when two things hold: the client takes
-it over before its hold ends, and its media connections survived. The hold
+it over before its hold ends, and its media connections survived or are
+replaced (§1.3). The hold
 starts when the server notices the loss, up to 30 s into it, and lasts
 `resume_grace_s`. The client's backoff (at most 5 s between attempts) and
 the attempt itself come on top of the dropout, so a dropout as long as
-`resume_grace_s` can still miss the hold. A media connection that died is not re-attached, since
-the epoch's Matroska stream cannot continue on a new one. When the
-`session_resumed` flags show one gone, the client ends that playback as a
-dropped downlink always has. TCP usually keeps such connections through a
-dropout of minutes (Linux retries an unacknowledged send for about 15
-minutes by default), but a middlebox or a peer may reset them sooner.
+`resume_grace_s` can still miss the hold. When the `session_resumed` flags
+show a media connection gone, the client replaces it (§1.3) or, where it
+cannot, ends that playback as a dropped downlink always has. TCP usually keeps
+such connections through a dropout of minutes (Linux retries an unacknowledged
+send for about 15 minutes by default), but a middlebox or a peer may reset them
+sooner.
+
+### 1.3 Replacing a lost media connection
+
+A media connection can die while the session lives: a reset by a middlebox, or
+a dropout that the control connection survived or was resumed after (§1.2).
+Additive: no protocol version change.
+
+1. The server advertises `capabilities.media_reattach: true`. It covers the
+   sessions opened with `resume: true`. In every other case nothing changes:
+   a second connection for a direction that has a live one is rejected, and a
+   client that lost a media connection ends the playback.
+2. The client opens new connections to `media_port` with the handshake of §3.1
+   and the session's own tokens, which stay valid as long as the session. It
+   replaces every media connection the session uses, not only the one that
+   failed: for an `uplink` source both. The server may still hold the old
+   connection, because a peer that vanished is noticed late: the new one then
+   takes its place and the server closes the old one. A rejection (`0x01`)
+   means that the session is gone, and the client ends the playback.
+3. The interrupted epoch does not go on. Its Matroska stream cannot continue
+   on another connection, and neither end knows what of it was lost on the
+   way. Once every new connection is accepted the client sends a `seek` (§4)
+   with the next `epoch` and the position to go on from, normally the one on
+   screen. The server sends nothing on a replacement downlink before the first
+   epoch newer than the one it was attached in, also when the client had sent
+   other seeks before attaching it, and ignores what a replacement uplink brings
+   of older ones. From there on this is an ordinary seek; an
+   uplink client starts the new epoch after `seek_ready` as always.
+4. With the control connection lost as well, the client resumes the session
+   first: the `seek` needs a control connection. The order in which the
+   connections were lost does not matter.
+5. A session with video that it cannot deliver waits for its replacement as
+   long as the client reports buffered video, and 90 s from then on. Then it is
+   closed as a stalled downlink; every other session is after 30 s. A resumed
+   control connection starts the 90 s again, and reports that stop can add up
+   to 45 s, in which the server notices that the control connection is dead. A
+   session with nothing left to deliver has no such limit and lives as long as
+   its control connection. A client that cannot get a connection accepted should
+   give up within 60 s of having a control connection, end the playback with an
+   error and keep the position.
 
 Design invariants:
 - **Video PTS is never rewritten.** Outer packet timestamps and pipeline video
@@ -215,7 +255,7 @@ required.
 
 | type | fields | notes |
 |---|---|---|
-| `capabilities` | `protocol_version:int`, `server_name:str`, `models:[{name, scale_factor?, multi:bool?, auto:bool?}]`, `quality_tiers:[str]`, `quality_options:[{id,label,codec,lossless,android_supported,p95_mbps}]`, `resize_algorithms:[str]`, `default_resize_algorithm:str`, `library:bool`, `library_sort:[str]`, `muxed_aux_tracks:bool`, `attachment_cache:int`, `high_bit_depth:bool?`, `display_mapping:bool?`, `session_resume:bool?`, `server_id:str?` | `models` lists both single `.onnx` models and server-side `.multi.json` presets (the latter carry `multi: true` and nominal combined `scale_factor`). Single models and `.multi.json` stages enforce manifest `max_height` (with 16:9-derived `max_width` so scope crops such as 3840x1600 are guarded too): stages above the ceiling are skipped automatically, and if no stage applies the session runs passthrough without spawning an inference worker. When the server has a valid Auto table (`<models-dir>/auto.json`), `models` begins with `{name:"Auto", auto:true}`: this entry alone has no `scale_factor` (and no `multi`), and it is listed first so clients that pick the first entry default to it. A session opened with `model:"Auto"` picks a model or preset (or passthrough) from the source's height range, then drops the 2x-and-larger stages its `display`/`fit_mode` output does not need (1x stages always run); if nothing remains it runs passthrough without an inference worker. `Auto` is then a reserved name like `passthrough`: an `Auto.onnx` or `Auto.multi.json` is not advertised. Without a valid table there is no `Auto` entry and `model:"Auto"` is `unknown_model`. `auto` is informational; additive, no protocol version change. `quality_tiers` remains the authoritative ID list; `quality_options` supplies presentation metadata. `library` means the library HTTP API is available. `muxed_aux_tracks` permits the opt-in mode. `attachment_cache >= 1` permits authenticated content-addressed attachment manifests; absent/zero means embedded attachments only. `high_bit_depth` permits `open_session.high_bit_depth` (§3.5). `display_mapping` permits `display_target` (§3.6). `session_resume` permits `open_session.resume` and `resume_session` (§1.2). `server_id` is an opaque, non-secret identity for this server install, for keying per-server client state (history, watched flags, recents): 1-64 characters from `[A-Za-z0-9_-]`, stable across restarts, settings changes, address or port changes and upgrades. Clients must treat a missing value, or one outside that format, as absent and fall back to their own host:port. The server generates it once and keeps it in a `server-id` file in its per-user state directory (beside the instance lock; `UPSCALE_RELAY_LOCK_DIR` overrides it); deleting the file makes a new id, and a copied state directory shares its id. Additive: no protocol version change |
+| `capabilities` | `protocol_version:int`, `server_name:str`, `models:[{name, scale_factor?, multi:bool?, auto:bool?}]`, `quality_tiers:[str]`, `quality_options:[{id,label,codec,lossless,android_supported,p95_mbps}]`, `resize_algorithms:[str]`, `default_resize_algorithm:str`, `library:bool`, `library_sort:[str]`, `muxed_aux_tracks:bool`, `attachment_cache:int`, `high_bit_depth:bool?`, `display_mapping:bool?`, `session_resume:bool?`, `media_reattach:bool?`, `server_id:str?` | `models` lists both single `.onnx` models and server-side `.multi.json` presets (the latter carry `multi: true` and nominal combined `scale_factor`). Single models and `.multi.json` stages enforce manifest `max_height` (with 16:9-derived `max_width` so scope crops such as 3840x1600 are guarded too): stages above the ceiling are skipped automatically, and if no stage applies the session runs passthrough without spawning an inference worker. When the server has a valid Auto table (`<models-dir>/auto.json`), `models` begins with `{name:"Auto", auto:true}`: this entry alone has no `scale_factor` (and no `multi`), and it is listed first so clients that pick the first entry default to it. A session opened with `model:"Auto"` picks a model or preset (or passthrough) from the source's height range, then drops the 2x-and-larger stages its `display`/`fit_mode` output does not need (1x stages always run); if nothing remains it runs passthrough without an inference worker. `Auto` is then a reserved name like `passthrough`: an `Auto.onnx` or `Auto.multi.json` is not advertised. Without a valid table there is no `Auto` entry and `model:"Auto"` is `unknown_model`. `auto` is informational; additive, no protocol version change. `quality_tiers` remains the authoritative ID list; `quality_options` supplies presentation metadata. `library` means the library HTTP API is available. `muxed_aux_tracks` permits the opt-in mode. `attachment_cache >= 1` permits authenticated content-addressed attachment manifests; absent/zero means embedded attachments only. `high_bit_depth` permits `open_session.high_bit_depth` (§3.5). `display_mapping` permits `display_target` (§3.6). `session_resume` permits `open_session.resume` and `resume_session` (§1.2). `media_reattach` permits replacing the media connections of a session opened with `resume` (§1.3). `server_id` is an opaque, non-secret identity for this server install, for keying per-server client state (history, watched flags, recents): 1-64 characters from `[A-Za-z0-9_-]`, stable across restarts, settings changes, address or port changes and upgrades. Clients must treat a missing value, or one outside that format, as absent and fall back to their own host:port. The server generates it once and keeps it in a `server-id` file in its per-user state directory (beside the instance lock; `UPSCALE_RELAY_LOCK_DIR` overrides it); deleting the file makes a new id, and a copied state directory shares its id. Additive: no protocol version change |
 | `session_opened` | `session_id:str`, `media_port:int`, `uplink_token:str?`, `downlink_token:str`, `epoch:int(=0)`, `source:str`, `time_base:[num,den]`, `duration_s:float?`, `avg_rate:[num,den]?`, `chapters:[...]?`, `downlink_container:"matroska"`, `downlink_codec:str`, `downlink_extradata_b64:str?`, `downlink_width:int`, `downlink_height:int`, `fit_mode:str`, `resize_algorithm:str`, `aux_tracks:"external"\|"muxed"`, `aux_attachments:"embedded"\|"cached"`, `attachment_manifest:[{name,mimetype,size,sha256}]?`, `attachment_token:str?`, `source_has_audio:bool?`, `source_has_auxiliary:bool?`, `downlink_bit_depth:int?`, `downlink_color:{primaries,transfer,matrix,range}?`, `downlink_dolby_vision:bool?`, `source_bit_depth:int?`, `downlink_mapping:{...}?`, `buffer_target_ms:int?`, `model_skipped_by_bounds:bool?`, `resume_token:str?`, `resume_grace_s:float?` | Effective choices are authoritative. The `downlink_*` colour fields and `source_bit_depth` are §3.5's, `downlink_mapping` §3.6's; absent means an 8-bit downlink from a server that predates them. `buffer_target_ms` is the client buffer the server keeps topped off (§5); absent means 10 000. `model_skipped_by_bounds` is true when manifest `max_height`/`max_width` skipped every stage and the session ran passthrough; absent or false otherwise (for `Auto`, false when its range is passthrough or the display trim removed every stage). `resume_token` and `resume_grace_s` come together, and only when `open_session` asked for `resume` (§1.2); absent, the session ends with its control connection. A client omits its external original-media source after muxed confirmation or confirmed absence of source audio/subtitle tracks. `cached` means attachment bodies are omitted from every epoch and both manifest and token are required; `embedded` means any accepted attachments remain in each Matroska header. Absent auxiliary mode fields mean `external` and `embedded` |
 | `state` | `state:"open"\|"playing"\|"paused"\|"closed"` | emitted on every transition |
 | `session_progress` | `stage:str`, `message:str`, `elapsed_s:float` | ticked ~every 2 s while a slow `open_session` is being processed (today: `stage:"pipeline_init"`, e.g. a first-use TensorRT engine build, which can run for minutes). Clients must treat it as a keepalive for the pending open — refresh the open_session timeout on every tick — and should surface `message` as a loading indicator. Quick opens send none |
@@ -275,7 +315,8 @@ token     34 bytes  ASCII hex token from session_opened
 Tokens are 17-byte random values hex-encoded (34 ASCII chars). The server
 validates the token, associates the socket with the session, and replies with
 1 byte: `0x00` OK, `0x01` reject (then closes). On the downlink connection the
-*server* starts sending frames after the OK byte; the client only reads.
+*server* starts sending frames after the OK byte; the client only reads. A
+direction has one connection at a time; replacing a lost one is §1.3.
 
 ### 3.2 Packet format
 
