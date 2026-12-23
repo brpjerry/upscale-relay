@@ -24,6 +24,7 @@ from desktop_client.options import DesktopOptions
 from media_proxy import MediaProxy
 from ports import free_port_pair
 from qt_helpers import playback_loop, run_slot
+from relay_media.demux import VideoTrack
 from relay_server.pipeline import Pipeline
 from relay_server.server import RelayServer
 from relay_server.session import Session
@@ -151,6 +152,31 @@ def test_playback_goes_on_after_the_connection_went_silent(play, monkeypatch):
         assert errors == []
 
     play("server_file", scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_slow_audio_file_is_not_taken_for_a_silent_connection(play, monkeypatch):
+    import mpv
+    monkeypatch.setattr(client_module, "MEDIA_SILENCE_S", 1.0)
+    opened, command, added = VideoTrack.__init__, mpv.MPV.command, []
+
+    def with_audio(self, *args, **kwargs):
+        opened(self, *args, **kwargs)
+        self.has_audio_tracks = self.has_auxiliary_tracks = True
+    monkeypatch.setattr(VideoTrack, "__init__", with_audio)
+
+    def slow(self, name, *args):
+        if name != "audio-add":
+            return command(self, name, *args)
+        time.sleep(4)  # a sleeping disk; the server fills the buffer meanwhile, and holds
+        added.append(args)
+    monkeypatch.setattr(mpv.MPV, "command", slow)
+
+    async def scenario(window, proxy, errors):
+        assert len(added) == 1 and window.client.epoch == 0  # it plays, from the first try
+        assert proxy.accepted == 2 and errors == []
+
+    play("uplink", scenario)
 
 
 # Bugs caught: 0, False positives: 0

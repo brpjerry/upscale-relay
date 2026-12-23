@@ -7,6 +7,7 @@ client's next seek starts.
 import asyncio
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -578,5 +579,33 @@ def test_a_slow_local_file_is_not_taken_for_a_silent_server(source, short_silenc
             await client.seek(target_pts=30_000)
             assert (await playing.received_epoch(1, 1))[0] == 30_000
             assert playing.events == []
+
+    _run(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("received,complete,asleep_at,replaced_after", [
+    (1000, False, None, 15.0),
+    (0, False, None, 60.0),  # a session's first video
+    (1000, True, None, None),  # the end of the stream arrived: nothing is missing
+    (1000, False, 10.0, 25.0),  # the computer slept: the server gets its time after it
+])
+def test_how_long_a_connection_may_be_silent(monkeypatch, received, complete, asleep_at, replaced_after):
+    async def scenario():
+        client, now, replaced = RelayClient("127.0.0.1", 1), 0.0, []
+        monkeypatch.setattr(client_module, "time", SimpleNamespace(monotonic=lambda: now))
+        client._silence_since = client._silence_checked = 0.0
+        monkeypatch.setattr(client, "_can_reattach", lambda: True)
+        monkeypatch.setattr(client, "_start_reattach", lambda: replaced.append(checked))
+        client.starved, client._downlink_bytes_total = True, received
+        client._downlink_eos_epoch = 0 if complete else -1
+        client._check_silence()
+        checked = 0.0  # without the time asleep
+        while checked < 90 and not replaced:
+            checked += 0.5
+            now += 0.5 + (3600 if checked == asleep_at else 0)
+            client._check_silence()
+        monkeypatch.undo()
+        assert replaced == ([] if replaced_after is None else [replaced_after])
 
     _run(scenario)

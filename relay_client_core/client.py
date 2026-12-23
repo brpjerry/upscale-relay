@@ -1100,7 +1100,8 @@ class RelayClient:
         watched = now - self._silence_checked < 5.0
         self._silence_checked = now
         if (mark != self._silence_mark or not watched or not self.starved
-                or self._source_reading or self.reattaching or not self._can_reattach()):
+                or self._epoch_complete or self._source_reading or self.reattaching
+                or not self._can_reattach()):
             self._silence_mark, self._silence_since = mark, now
             return
         opening = self.epoch == 0 and received == 0
@@ -1425,7 +1426,7 @@ class RelayClient:
                 self._downlink_ready.cancel()
             elif not self._downlink_ready.cancelled():
                 self._downlink_ready.exception()  # retrieved, if a cancellation came first
-            self._abandon_downlink()
+            self._drop_media()
             raise
         if up_r is not None:
             self._uplink_watch = asyncio.create_task(self._watch_uplink(up_r, up_w))
@@ -1508,10 +1509,12 @@ class RelayClient:
                 # need ~2 loop turns each and starve the server when the GUI
                 # loop is slow (see _UPLINK_BATCH above).
                 self._source_reading = True
-                batch = await asyncio.to_thread(next_batch)
+                try:
+                    batch = await asyncio.to_thread(next_batch)
+                finally:
+                    self._source_reading = False
                 if not current():
                     return
-                self._source_reading = False
                 buf = bytearray()
                 for info in batch:
                     pkt = self.track.media_packet(info, epoch,
