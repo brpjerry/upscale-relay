@@ -30,9 +30,10 @@ PLANE = 0.1
 _N = 8  # block edge, in samples of the plane
 # Rows compared first: most frames differ from the last one all over.
 _PROBE = 16
-# Unsigned little-endian samples, no two components mixed except P010's and
-# NV12's chroma. Other layouts are not compared: every frame is new.
-_FORMATS = re.compile(r"(yuvj?4[0-4][0-4]p|gbrp|gray|nv12|p0)(\d+le)?")
+# Unsigned little-endian samples of up to 16 bits, no two components mixed
+# except P010's and NV12's chroma. Other layouts are not compared: every
+# frame is new.
+_FORMATS = re.compile(r"(yuvj?4[0-4][0-4]p|gbrp|gray|nv12|p0)((9|1\d)le)?")
 
 
 class HeldFrames:

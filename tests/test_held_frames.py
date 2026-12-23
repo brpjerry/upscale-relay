@@ -159,7 +159,7 @@ def _upside_down() -> av.VideoFrame:
 
 
 # Bugs caught: 0, False positives: 0
-@pytest.mark.parametrize("fmt", ["rgb24", "gray16be", "gbrpf32le", "monob", "upside down"])
+@pytest.mark.parametrize("fmt", ["rgb24", "gray16be", "gray32le", "gbrpf32le", "monob", "upside down"])
 def test_a_layout_that_is_not_compared_is_never_a_repeat(fmt):
     frame = _upside_down() if fmt == "upside down" else av.VideoFrame(64, 64, fmt)
     held = HeldFrames(exact=False)
