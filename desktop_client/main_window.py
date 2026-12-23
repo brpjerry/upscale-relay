@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import platform
 import time
 from pathlib import Path
 
@@ -55,7 +56,14 @@ from PySide6.QtWidgets import (
 )
 from qasync import asyncSlot
 
-from relay_client_core import RelayClient, SessionConfig, TeardownNotConfirmedError
+from relay_client_core import (
+    CredentialStore,
+    PairingError,
+    RelayClient,
+    SessionConfig,
+    TeardownNotConfirmedError,
+    pair,
+)
 
 from .chapters import (
     Chapter,
@@ -155,6 +163,10 @@ def _source_is_hdr(session) -> bool:
         return bool(known)
     return bool(getattr(session, "downlink_hdr", False)
                 or getattr(session, "downlink_mapping", None) is not None)
+
+
+def _pairing_required(error: Exception) -> bool:
+    return getattr(error, "code", None) == "pairing_required"
 
 
 def _server_address(host: str, port: int) -> str:
@@ -388,6 +400,15 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self.host_edit.setMaximumWidth(280)
         self.host_edit.setPlaceholderText("Server host:port")
         self.host_edit.setToolTip("Upscale server address")
+        # Shown only while the server at that address asks for a pairing code.
+        self.pair_code_edit = QLineEdit()
+        self.pair_code_edit.setProperty("pill", True)
+        self.pair_code_edit.setFixedWidth(130)
+        self.pair_code_edit.setPlaceholderText("Pairing code")
+        self.pair_code_edit.setToolTip("The code that the server shows")
+        self.pair_code_edit.setMaxLength(16)
+        self.pair_code_edit.hide()
+        self.credentials = CredentialStore()
         self.connect_btn = QPushButton("Connect")
         self.autoconnect_check = FlatSwitch("Connect automatically on launch")
         self.autoconnect_check.setToolTip("Connect to this server automatically on launch")
@@ -468,6 +489,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         bar_layout.addSpacing(4)
         bar_layout.addWidget(self.host_edit)
         bar_layout.addWidget(self.nearby_btn)
+        bar_layout.addWidget(self.pair_code_edit)
         # Stop ends the session, so it sits with the connection controls
         # rather than among the transport buttons; shown only while it applies.
         self.stop_btn = AutoHideButton("Stop")
@@ -962,6 +984,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
         # -- signals ---------------------------------------------------------------
         self.connect_btn.clicked.connect(self.on_connect)
         self.host_edit.returnPressed.connect(self._on_host_entered)
+        self.host_edit.textChanged.connect(lambda: self._show_pairing(False))
+        self.pair_code_edit.returnPressed.connect(self._on_host_entered)
         self.browser_toggle.toggled.connect(self._on_browser_toggled)
         self.autoconnect_check.toggled.connect(
             lambda v: setattr(self.settings, "auto_connect", v))
@@ -1073,6 +1097,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         # gets the room and the sidebar footer names the server.
         self.host_edit.setVisible(not connected)
         self.nearby_btn.setVisible(not connected)
+        self.pair_code_edit.hide()
         # Connecting is the primary action only until it has happened.
         self.connect_btn.setProperty("primary", not connected)
         self.connect_btn.style().unpolish(self.connect_btn)
@@ -1141,6 +1166,27 @@ class MainWindow(DesktopFeatures, QMainWindow):
                 else "Choose a video from the file browser."
             )
         self.subheading.setText(message)
+
+    def _show_pairing(self, needed: bool) -> None:
+        """Ask for a pairing code next to the address, or stop asking."""
+        if needed == (not self.pair_code_edit.isHidden()):
+            return
+        self.pair_code_edit.clear()
+        self.pair_code_edit.setVisible(needed)
+        self.connect_btn.setText("Pair" if needed else "Connect")
+        self._update_idle_guidance()
+
+    def _ask_to_pair(self) -> None:
+        # Not an error to dismiss: the field and the text over the video say
+        # what is needed.
+        self._show_pairing(True)
+        self.pair_code_edit.setFocus()
+        self.statusBar().showMessage("This server only lets in paired devices.", 10_000)
+
+    def _new_client(self, host: str, port: int) -> RelayClient:
+        client = RelayClient(host, port)
+        client.credential = self.credentials.get(host, port)
+        return client
 
     def _on_host_entered(self) -> None:
         if self.client is None:
@@ -1811,7 +1857,10 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if self._session_source is not None:
             self.idle_hint.hide()
             return
-        if self.client is None:
+        if self.client is None and not self.pair_code_edit.isHidden():
+            text = ("Pair with your server\n\nIt only lets in paired devices. Have it show a code "
+                    "(relay-server --pair), then enter that above.")
+        elif self.client is None:
             text = "Connect to your server\n\nEnter its address above, then choose a video from the file browser."
         else:
             location = "Local or Server" if self._server_caps.get("library") else "the file browser"
@@ -2283,13 +2332,14 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if lost is not self.client:
             return
         self.statusBar().showMessage("Connection to the server was lost; reconnecting…")
+        refused = False
         # After a resume the network can take a moment to come back.
         for delay in _RECONNECT_DELAYS_S:
             if delay:
                 await asyncio.sleep(delay)
             if lost is not self.client or self._closing:
                 return
-            client = RelayClient(lost.host, lost.port)
+            client = self._new_client(lost.host, lost.port)
             try:
                 # Bounded: a silent path would otherwise hold Stop or Play
                 # for the library's connection timeouts, three times over.
@@ -2298,14 +2348,20 @@ class MainWindow(DesktopFeatures, QMainWindow):
             except asyncio.CancelledError:
                 await client.close()
                 raise
-            except Exception:
+            except Exception as err:
                 await client.close()
+                refused = _pairing_required(err)
+                if refused:
+                    break
                 continue
             await lost.close()
             await self._adopt_connected_client(client, caps)
             return
         if lost is self.client:
             await self._connect()  # still set: this is the disconnect branch
+            if refused:
+                self._ask_to_pair()
+                return
             self.statusBar().showMessage(
                 "Lost the connection to the server. Connect again to continue.")
 
@@ -2326,17 +2382,48 @@ class MainWindow(DesktopFeatures, QMainWindow):
             self.host_edit.selectAll()
             self._error("Invalid server address", str(err))
             return
-        client = RelayClient(host, port)
+        client = self._new_client(host, port)
+        address = self.host_edit.text()
+        code = "" if self.pair_code_edit.isHidden() else self.pair_code_edit.text().strip()
+        saved = True
         try:
+            if code:
+                self.connect_btn.setEnabled(False)  # a code works only once
+                try:
+                    client.credential = await pair(
+                        client.base_url, code, f"{platform.node() or 'Desktop'} (desktop player)")
+                finally:
+                    self.connect_btn.setEnabled(True)
+                self._show_pairing(False)
+                try:
+                    self.credentials.set(host, port, client.credential)
+                except OSError as err:
+                    saved = False
+                    self.client_log.record("credential_not_saved", error=type(err).__name__)
             caps = await client.connect()
         except asyncio.CancelledError:
             await client.close()
             raise
+        except PairingError as err:
+            await client.close()
+            self.pair_code_edit.selectAll()
+            self.pair_code_edit.setFocus()
+            self.statusBar().showMessage(str(err), 10_000)
+            return
         except Exception as err:
             await client.close()
+            if _pairing_required(err):
+                # The answer of another server than the one entered by now
+                # must not ask for a code beside that one's address.
+                if self.host_edit.text() == address:
+                    self._ask_to_pair()
+                return
             self._error("Connection failed", f"Could not reach {host}:{port}\n{err}")
             return
         await self._adopt_connected_client(client, caps)
+        if not saved:
+            self.statusBar().showMessage(
+                "Paired until you close the player: the credential could not be saved.", 10_000)
 
     @asyncSlot("QModelIndex")
     async def on_file_activated(self, index) -> None:
@@ -2530,7 +2617,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
             # Nothing was allocated on a dead idle connection; open on a fresh one.
             await self._replace_lost_client(self.client)
         if self.client is None:  # teardown lost the connection and couldn't reconnect
-            self._error("Not connected", "Lost the connection to the upscale server.")
+            if self.pair_code_edit.isHidden():
+                self._error("Not connected", "Lost the connection to the upscale server.")
             return
         display_w, display_h = self._display_pixels()
         cfg = SessionConfig(
@@ -2647,6 +2735,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
                 self._error("Could not apply mpv settings", str(err))
         self._session_time_base = time_base
         self.player.client = self.client
+        self.player.source_credential = getattr(self.client, "credential", None)
         self.player.start(
             session,
             self.client.downlink_queue(),
@@ -3376,13 +3465,14 @@ class MainWindow(DesktopFeatures, QMainWindow):
             # Whatever killed the control connection may still be in the way
             # (after a resume the network takes a moment to come back), and
             # nothing can cancel this task: retry briefly, each attempt bounded.
+            refused = False
             for delay in _RECONNECT_DELAYS_S if unconfirmed else (0.0,):
                 if delay:
                     await asyncio.sleep(delay)
                     if self._closing:
                         self.client = None
                         return
-                client = RelayClient(host, port)
+                client = self._new_client(host, port)
                 try:
                     connecting = client.connect()
                     if unconfirmed:
@@ -3390,12 +3480,17 @@ class MainWindow(DesktopFeatures, QMainWindow):
                     caps = await connecting
                     await self._adopt_connected_client(client, caps, after_session=not unconfirmed)
                     return
-                except Exception:
+                except Exception as err:
                     await client.close()
+                    refused = _pairing_required(err)
+                    if refused:
+                        break
             self.client = None
             self._remove_server_tab()
             self._show_connection("disconnected", connected=False)
-            if unconfirmed:
+            if refused:
+                self._ask_to_pair()
+            elif unconfirmed:
                 # The dead control connection was the network's doing.
                 self._update_idle_guidance()
                 self.statusBar().showMessage(

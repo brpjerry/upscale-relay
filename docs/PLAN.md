@@ -21,7 +21,7 @@ contract and [SERVER_LIBRARY.md](SERVER_LIBRARY.md) for server-hosted media.
 | Server-side media library | **Implemented** | Repeatable `--library`, sandboxed single/multi-root listing and Range compatibility delivery, server demux/seek, capability-driven Server tab, negotiated in-band audio/subtitles, and cached subtitle fonts |
 | Server-side framing and resize filters | **Implemented** | Fit preserves the full frame; Cover center-crops before encode; the final post-ONNX downscale is selectable per server or session |
 | Shared-mount path mapping | **Planned** | Negotiated clients use muxed tracks; mapping one relative path to different client/server mount roots for legacy/external or direct-access workflows is not implemented |
-| Polish phase | **Partial** | model discovery/picker, metrics, manual/discovered hosts, history/resume, autoplay, library sorting/restoration, subtitle/sync defaults, optional diagnostics/logging, mounted shares, fallback, and playback through lost control and media connections exist; pairing and hot model reload remain |
+| Polish phase | **Partial** | model discovery/picker, metrics, manual/discovered hosts, history/resume, autoplay, library sorting/restoration, subtitle/sync defaults, optional diagnostics/logging, mounted shares, fallback, pairing on the desktop, and playback through lost control and media connections exist; pairing on Android and hot model reload remain |
 | Android client | **Phase 5.5 and muxed auxiliary tracks implemented** | Server/local playback, recovery, discovery, adaptive UI, background media, and system controls; negotiated muxed audio/subtitles and verified font caching are implemented, with external compatibility fallback |
 
 ## Architecture
@@ -230,8 +230,8 @@ path mapping remains planned; see
   `smb://` browser with credential storage is not implemented.
 - **Pairing:** server advertisement and desktop/Android discovery are implemented.
   A server can require pairing (`--require-pairing`, PROTOCOL §7.1): a code pairs
-  a device, which keeps a credential of its own that can be revoked. The clients
-  cannot pair yet, and there is no TLS.
+  a device, which keeps a credential of its own that can be revoked. The desktop
+  player and `relay-client` pair; Android cannot yet. There is no TLS.
 - **Model management:** discovery, selection, and mid-play switching work now.
   Add directory watching, manifest validation UX, and benchmark metadata in
   capabilities.

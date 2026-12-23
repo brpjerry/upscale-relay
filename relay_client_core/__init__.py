@@ -5,7 +5,9 @@ thin shells over this package."""
 from .client import (  # noqa: F401
     DisplayTarget,
     RelayClient,
+    ServerError,
     SessionConfig,
     TeardownNotConfirmedError,
 )
 from .demux import VideoTrack  # noqa: F401
+from .pairing import CredentialStore, PairingError, pair  # noqa: F401

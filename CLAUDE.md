@@ -312,7 +312,9 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   then calls `on_media_reattached`, which must seek: a replacement carries only
   epochs newer than the interrupted one, in both directions.
 - **Pairing:** a new HTTP route is covered by `RelayServer._only_paired` without
-  doing anything; never log a pairing code or a credential.
+  doing anything; never log a pairing code or a credential. Clients make a
+  `RelayClient` for a server with that address's `CredentialStore` entry as its
+  `credential` (`MainWindow._new_client`).
 - **Auto:** a valid `<models-dir>/auto.json` (`upscale_cli/auto_config.py`)
   adds `Auto` as the first `capabilities.models` entry (no `scale_factor`)
   and reserves the name; `Pipeline(auto=AutoPreset)` picks and display-trims

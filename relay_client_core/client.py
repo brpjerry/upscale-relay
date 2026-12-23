@@ -551,6 +551,7 @@ class RelayClient:
         self.host = host
         self.port = port
         self._http = aiohttp.ClientSession()
+        self._credential: str | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self.capabilities: dict | None = None
         self.session: SessionInfo | None = None
@@ -653,6 +654,19 @@ class RelayClient:
         if ":" in host:
             host = f"[{host}]"
         return f"http://{host}:{self.port}"
+
+    @property
+    def credential(self) -> str | None:
+        """What a server that requires pairing gave this device (PROTOCOL §7.1),
+        sent with every request from now on. None: nothing is sent."""
+        return self._credential
+
+    @credential.setter
+    def credential(self, value: str | None) -> None:
+        self._credential = value
+        self._http.headers.pop("Authorization", None)
+        if value is not None:
+            self._http.headers["Authorization"] = f"Bearer {value}"
 
     async def connect(self) -> dict:
         self._ws = await self._open_control()
@@ -914,7 +928,8 @@ class RelayClient:
                 break
             except (OSError, aiohttp.ClientError, asyncio.TimeoutError, RuntimeError,
                     ValueError) as err:
-                log.info("resume attempt failed: %r", err)
+                # Not its repr, which holds the request's headers.
+                log.info("resume attempt failed: %s: %s", type(err).__name__, err)
             else:
                 # No await between this check and success: a connection that
                 # dropped again during the catch-up is another attempt.
@@ -1376,6 +1391,8 @@ class RelayClient:
         async with self._http.get(
             f"{self.base_url}/library", params=params,
         ) as response:
+            if response.status == 401:
+                raise ServerError("pairing_required", "this device is no longer paired with the server")
             response.raise_for_status()
             payload = await response.json()
             return {
