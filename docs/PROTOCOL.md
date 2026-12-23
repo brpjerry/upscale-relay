@@ -27,6 +27,7 @@ session's native resources. It may poll `GET /status` instead.
 | `restart_required` | always present; `true` once a native session close has failed. The server then answers every `open_session` with the fatal error `server_restart_required` until it is restarted |
 | `native_teardown_error` | `null`, or `{session_id, error, restart_required: true}` describing the most recent failed close. Informational: `restart_required` is `true` in every response where this is non-null (it is derived from it), and it is the flag to act on, since the named session is not necessarily the poller's |
 | `sessions[].pipeline.auto` | diagnostic, present only for sessions opened with `model:"Auto"`: `{range_max_height:int\|null, model:str}`, the Auto range the source fell in (`null`: the final "above" range) and the model, preset or `passthrough` it names. `active_stages` lists the stages actually running after the display trim. `models` lists `Auto` first when it is advertised |
+| `sessions[].pipeline.held_frames` | diagnostic: `{reused:int, rate:float}`, how many frames repeated the one before and got its upscaled picture instead of a run of the model, and their share of all frames that got this far, over all epochs. A seek may still discard some of them before they are encoded. `null` unless the server runs with `--reuse-held-frames` and the session with a model. A repeat is sent with its own PTS |
 
 Ordering guarantee: a session leaves `sessions` only after its native close
 (pipeline workers, encoder/mux and inference owners) has returned, whatever

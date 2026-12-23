@@ -100,6 +100,7 @@ def _closing_pipeline(release: threading.Event | None = None):
     return pipeline
 
 
+# Bugs caught: 0, False positives: 1
 def test_pipeline_close_is_one_native_release_barrier_for_concurrent_callers():
     release = threading.Event()
     pipeline = _closing_pipeline(release)

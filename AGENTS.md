@@ -95,7 +95,8 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   `--settings-scope <name>`, `--input-conf`, `--log-root`, `--no-discovery`.
 - **Server CLI flags:** `--models-dir`, `--port`, `--listen` (repeatable; both
   ports), `--ep`, `--library` (repeatable), `--resize-algorithm`, `--lossless-hevc-profile`,
-  `--seek-discard-max-s S` (keyframe-accurate escape hatch), `--ffmpeg PATH`
+  `--seek-discard-max-s S` (keyframe-accurate escape hatch),
+  `--reuse-held-frames` (off by default, `held_frames.py`), `--ffmpeg PATH`
   (default `$RELAY_FFMPEG`, else `ffmpeg` on PATH; probes Vulkan `libplacebo`
   at startup before advertising `capabilities.display_mapping`),
   `--no-display-mapping`, `--no-mdns`, `--install-nvidia-runtime` (Linux),
@@ -319,6 +320,11 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   adds `Auto` as the first `capabilities.models` entry (no `scale_factor`)
   and reserves the name; `Pipeline(auto=AutoPreset)` picks and display-trims
   the chain; `/status` shows `pipeline.auto`. Read once at startup.
+- **Held frames** (`--reuse-held-frames`): the decode thread compares with the
+  frame last given to the model, never with the previous one, so that slow drift
+  cannot add up. A repeat re-encodes the finished encoder frame (`_last_out`),
+  not the leased `shm_out` slot, which is long back in the ring. Both ends reset
+  on `_FlushCmd`.
 - **Resolution guards:** Single models and `.multi.json` stages enforce
   manifest `max_height` (with 16:9-derived `max_width`; default `2159` for >1x,
   uncapped for 1x). When all stages skip, the server runs passthrough with no

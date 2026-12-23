@@ -175,6 +175,7 @@ class RelayServer:
                  lossless_hevc_profile: str = DEFAULT_LOSSLESS_HEVC_PROFILE,
                  mdns: bool = False,
                  seek_discard_max_s: float | None = None,
+                 reuse_held_frames: bool = False,
                  library_roots: Iterable[str | Path] | None = None,
                  server_id: str | None = None,
                  display_mapper: DisplayMapper | None = None,
@@ -206,6 +207,7 @@ class RelayServer:
         self.resize_algorithm = resize_algorithm
         self.lossless_hevc_profile = lossless_hevc_profile
         self.seek_discard_max_s = seek_discard_max_s
+        self.reuse_held_frames = reuse_held_frames
         self.models_info, auto_config = discover_auto(models_dir, discover_models(models_dir))
         self.models = {name: info["path"] for name, info in self.models_info.items()}
         # The Auto virtual model (capabilities' first entry); None: not offered.
@@ -537,6 +539,7 @@ class RelayServer:
                         default_resize_algorithm=self.resize_algorithm,
                         lossless_hevc_profile=self.lossless_hevc_profile,
                         seek_discard_max_s=self.seek_discard_max_s,
+                        reuse_held_frames=self.reuse_held_frames,
                         display_mapper=self.display_mapper,
                         resume_grace_s=self.resume_grace_s,
                     )
@@ -980,6 +983,7 @@ async def main_async(args) -> None:
         lossless_hevc_profile=args.lossless_hevc_profile,
         mdns=not args.no_mdns,
         seek_discard_max_s=args.seek_discard_max_s,
+        reuse_held_frames=args.reuse_held_frames,
         server_id=server_id,
         display_mapper=display_mapper,
         listen=args.listen or (),
@@ -1054,6 +1058,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
              "more than SECONDS before the target, start the new epoch at the "
              "keyframe instead of decoding and dropping the frames in between "
              "(default: off, seeks stay frame-accurate)",
+    )
+    parser.add_argument(
+        "--reuse-held-frames", action="store_true",
+        help="when the source repeats a frame, send the picture made for the first "
+             "one again instead of running the model (animation holds drawings for "
+             "two or three frames). Except on the lossless tiers a repeat may "
+             "differ a little, so very slow movement can count as one (default: off)",
     )
     parser.add_argument(
         "--ffmpeg", metavar="PATH",
