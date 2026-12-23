@@ -727,7 +727,7 @@ class RelayServer:
                 await self._run_uplink(session, reader)
             else:
                 await self._run_downlink(session, writer)
-        except (asyncio.IncompleteReadError, ConnectionResetError, ValueError) as err:
+        except (asyncio.IncompleteReadError, OSError, ValueError) as err:
             log.info("media conn %s closed: %r", peer, err)
         finally:
             if attached_session is not None:
