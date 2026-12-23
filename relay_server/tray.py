@@ -1063,7 +1063,14 @@ class TrayApp:
 
     def _connection_address(self) -> str:
         from .mdns import primary_ipv4
-        address = primary_ipv4() or "localhost"
+        # server.env may limit the service to certain addresses.
+        listen = getattr(self.settings, "listen", ())
+        if not listen or "0.0.0.0" in listen:
+            address = primary_ipv4() or "localhost"
+        else:  # "::" takes IPv6 connections only
+            address = next((a for a in listen if a != "::"), "::1")
+        if ":" in address:
+            address = f"[{address}]"
         server = self.controller.server
         port = server.port if server is not None else self.settings.port
         return f"Control {address}:{port} · Media {address}:{port + 1}"

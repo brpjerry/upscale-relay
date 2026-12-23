@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .gui_settings import default_models_dir
+from .server import listen_address
 
 UNIT = "upscale-relay-server.service"
 _VARIABLE = "RELAY_SERVER_ARGS"
@@ -180,6 +181,7 @@ def _option_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
     parser.add_argument("--models-dir")
     parser.add_argument("--port", type=int, default=8590)
+    parser.add_argument("--listen", action="append", type=listen_address)
     parser.add_argument("--ep", default="auto")
     parser.add_argument("--library", action="append")
     parser.add_argument("--no-mdns", action="store_true")
@@ -200,6 +202,7 @@ class ServiceSettings:
         self.path = path
         self.error: str | None = None
         self.port = 8590
+        self.listen: list[str] = []  # kept, and shown as the server's address
         self.ep = "auto"
         self.library_dirs: list[str] = []
         self.mdns = True
@@ -224,6 +227,7 @@ class ServiceSettings:
             self.error = f"Could not read {self.path}: {err}"
             return
         self.port = options.port
+        self.listen = options.listen or []
         self.ep = options.ep
         self.library_dirs = options.library or []
         self.mdns = not options.no_mdns
@@ -237,6 +241,7 @@ class ServiceSettings:
             args += ["--ep", self.ep]
         if self.port != 8590:
             args += ["--port", str(self.port)]
+        args += [part for address in self.listen for part in ("--listen", address)]
         if not self.mdns:
             args.append("--no-mdns")
         if self._models_arg is not None:

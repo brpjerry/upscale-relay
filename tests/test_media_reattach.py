@@ -606,6 +606,7 @@ def test_how_long_a_connection_may_be_silent(monkeypatch, received, complete, as
             now += 0.5 + (3600 if checked == asleep_at else 0)
             client._check_silence()
         monkeypatch.undo()
+        await client.close()
         assert replaced == ([] if replaced_after is None else [replaced_after])
 
     _run(scenario)

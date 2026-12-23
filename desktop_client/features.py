@@ -192,8 +192,9 @@ class DesktopFeatures:
             action = self.nearby_menu.addAction("No nearby servers found")
             action.setEnabled(False)
         for server in sorted(servers.values(), key=lambda s: s.name.casefold()):
-            action = self.nearby_menu.addAction(f"{server.name} — {server.address}")
-            action.triggered.connect(lambda checked=False, address=server.address: self.host_edit.setText(address))
+            for address in server.addresses:
+                action = self.nearby_menu.addAction(f"{server.name} — {address}")
+                action.triggered.connect(lambda checked=False, address=address: self.host_edit.setText(address))
 
     def _show_mpv_defaults(self):
         for name, value in self.settings.mpv_defaults.items():

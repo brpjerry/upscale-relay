@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import functools
 import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -170,8 +171,11 @@ class RelayServer:
                  library_roots: Iterable[str | Path] | None = None,
                  server_id: str | None = None,
                  display_mapper: DisplayMapper | None = None,
-                 resume_grace_s: float = SESSION_RESUME_GRACE_S):
+                 resume_grace_s: float = SESSION_RESUME_GRACE_S,
+                 listen: Iterable[str] = ()):
         self.port = port
+        # The addresses both ports are opened on; none: every interface.
+        self.listen = tuple(dict.fromkeys(listen))
         # 0 turns resume off: capabilities.session_resume is false.
         if not (0 <= resume_grace_s and math.isfinite(resume_grace_s)):
             raise ValueError(f"resume_grace_s must be finite and >= 0: {resume_grace_s!r}")
@@ -227,6 +231,7 @@ class RelayServer:
             media_port=self.media_port,
             server_name="upscale-relay",
             protocol_version=PROTOCOL_VERSION,
+            listen=self.listen,
         ) if mdns else None
 
     # -- periodic stats (--verbose) ----------------------------------------------
@@ -756,16 +761,23 @@ class RelayServer:
             raise RuntimeError("relay server already started")
         self._stop_task = None
         try:
-            self._media_server = await asyncio.start_server(self.handle_media, port=self.media_port)
+            self._media_server = await asyncio.start_server(
+                self.handle_media, host=self.listen or None, port=self.media_port,
+                start_serving=False)  # which can fail too: stop() then closes it
+            if self.listen and len(self._media_server.sockets) != len(self.listen):
+                # asyncio passes over an address that the computer does not have.
+                raise OSError(f"cannot listen at every one of {', '.join(self.listen)}")
+            await self._media_server.start_serving()
             self._runner = web.AppRunner(self.app)
             await self._runner.setup()
-            site = web.TCPSite(self._runner, port=self.port)
-            await site.start()
+            for address in self.listen or (None,):
+                await web.TCPSite(self._runner, host=address, port=self.port).start()
             if self.stats_interval:
                 self._stats_task = asyncio.create_task(self._stats_loop())
             if self._mdns is not None:
                 await self._mdns.start()
-            log.info("control/status on :%d, media on :%d", self.port, self.media_port)
+            log.info("control/status on :%d, media on :%d, %s", self.port, self.media_port,
+                     "only at " + ", ".join(self.listen) if self.listen else "on every interface")
         except BaseException:
             # A failed control bind or canceled advertisement must not leave
             # the earlier media listener alive in an unpublished server.
@@ -879,6 +891,7 @@ async def main_async(args) -> None:
         seek_discard_max_s=args.seek_discard_max_s,
         server_id=server_id,
         display_mapper=display_mapper,
+        listen=args.listen or (),
     )
     try:
         await server.start()
@@ -889,10 +902,27 @@ async def main_async(args) -> None:
         log.info("server stopped")
 
 
+def listen_address(value: str) -> str:
+    """The argument of --listen in its one usual spelling."""
+    # Not a name, and never empty: asyncio opens "" on every interface.
+    value = value.strip()
+    if value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="relay-server")
     parser.add_argument("--models-dir", default="models")
     parser.add_argument("--port", type=int, default=8590)
+    parser.add_argument(
+        "--listen", action="append", type=listen_address, metavar="ADDRESS",
+        help="IP address of this computer to accept connections on, for the control "
+             "and the media port; repeat for several (default: every interface)",
+    )
     parser.add_argument("--ep", default="auto", choices=["auto", "tensorrt", "cuda", "dml", "cpu"])
     parser.add_argument(
         "--library", action="append", metavar="FOLDER",

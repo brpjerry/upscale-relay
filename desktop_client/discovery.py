@@ -14,10 +14,13 @@ class NearbyServer:
     name: str
     host: str
     port: int
+    # A server on several networks: this computer may reach only one of them.
+    other_hosts: tuple[str, ...] = ()
 
     @property
-    def address(self):
-        return f"[{self.host}]:{self.port}" if ":" in self.host else f"{self.host}:{self.port}"
+    def addresses(self):
+        return [f"[{host}]:{self.port}" if ":" in host else f"{host}:{self.port}"
+                for host in (self.host, *self.other_hosts)]
 
 
 class ServerDiscovery:
@@ -59,10 +62,10 @@ class ServerDiscovery:
             addresses = info.parsed_scoped_addresses()
             if not addresses or not 1 <= info.port <= 65534:
                 raise ValueError(f"Invalid nearby server address for {name}")
-            host = next((v for v in addresses if ":" not in v), addresses[0])
+            hosts = [v for v in addresses if ":" not in v] or addresses[:1]
             label = info.properties.get(b"server", b"").decode("utf-8", "replace") or name.removesuffix("." + SERVICE_TYPE)
             if not self._closed and version == self._versions.get(name):
-                self.services[name] = NearbyServer(label, host, info.port)
+                self.services[name] = NearbyServer(label, hosts[0], info.port, tuple(hosts[1:]))
                 self.changed(dict(self.services))
         except asyncio.CancelledError:
             raise

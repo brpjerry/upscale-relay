@@ -687,4 +687,5 @@ active manifest. The resume token lets a new control connection take one
 session over (§1.2). Neither is user authentication. Control-channel pairing,
 persistent client credentials, TLS, and authorization for `/library` and
 `/media` are planned but not implemented. The current server is intended for a
-trusted LAN.
+trusted LAN. `relay-server --listen ADDRESS` opens both ports only at the given
+addresses of the server; whoever can reach such an address can use the server.
