@@ -1929,9 +1929,9 @@ class MainWindow(DesktopFeatures, QMainWindow):
             self._ensure_server_tab()
             # Connecting runs as a playback transition, which starting a video
             # cancels. The listing is the browser's, not the transition's: let
-            # it finish (the slot runs it as its own task) rather than strand
-            # the Server tab on its loading placeholder.
-            await asyncio.shield(self.on_refresh_server_library())
+            # it finish (shielded, as its own task) rather than strand the
+            # Server tab on its loading placeholder.
+            await asyncio.shield(self._refresh_server_library())
         else:
             self._remove_server_tab()
 
@@ -2076,6 +2076,11 @@ class MainWindow(DesktopFeatures, QMainWindow):
 
     @asyncSlot()
     async def on_refresh_server_library(self) -> None:
+        await self._refresh_server_library()
+
+    async def _refresh_server_library(self) -> None:
+        """The slot above for code that waits for it: calling a slot returns
+        its task only up to qasync 0.28, and None from 0.29 on."""
         client = self.client
         if client is None or self.server_browser_panel is None:
             return
@@ -2147,7 +2152,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self.settings.browser_sort = self.sort_combo.currentData()
         self.local_proxy.set_order(self.settings.browser_sort)
         if self.server_browser_panel is not None:
-            await self.on_refresh_server_library()
+            await self._refresh_server_library()
 
     # -- slots -----------------------------------------------------------------------
 
@@ -2991,9 +2996,9 @@ class MainWindow(DesktopFeatures, QMainWindow):
         base = self._pending_seek_s if self._pending_seek_s is not None else self._position_s
         await self._seek_to_seconds(base + delta_s)
 
-    def on_skip(self, direction: int):
+    def on_skip(self, direction: int) -> None:
         """Skip buttons: move by the configured amount (+1 forward, -1 back)."""
-        return self.on_seek_relative(direction * float(self.settings.fast_forward_s))
+        self.on_seek_relative(direction * float(self.settings.fast_forward_s))
 
     def _show_skip_amount(self, seconds: int) -> None:
         amount = format_skip(seconds)
@@ -3189,7 +3194,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         message = getattr(self.client, "source_error", None) or message
         self.client_log.record("playback_failure", message=message)
         self._error("Playback failed", message)
-        asyncio.ensure_future(self.on_stop())
+        self.on_stop()
 
     def _end_session(self, reason: str) -> None:
         if self._transitioning or self._closing:

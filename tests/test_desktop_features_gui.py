@@ -11,6 +11,7 @@ from PySide6.QtGui import QKeyEvent
 import desktop_client.features as features
 import desktop_client.main_window as main_window
 from desktop_client.playback_state import PlaybackSnapshot
+from qt_helpers import run_slot
 from test_server_library_gui import window, FakeSessionClient, FakeLibraryClient
 
 
@@ -87,7 +88,7 @@ def test_restart_preserves_pause_tracks_delays_and_latest_settings(window, monke
         first = asyncio.create_task(window._restart_for_playback_setting())
         await asyncio.sleep(0)
         # A pause change during a queued restart remains the caller's intent.
-        await window.on_play_pause()
+        await run_slot(window.on_play_pause)
         window.fit_combo.blockSignals(True)
         window.fit_combo.setCurrentIndex(1)
         window.fit_combo.blockSignals(False)
@@ -145,7 +146,7 @@ def test_cache_size_sets_the_player_and_the_opening_buffer_target(window, monkey
         # Stopping reconnects with a new client to the same server: what its
         # session showed about the server still holds.
         first_client = window.client
-        await window.on_stop()
+        await run_slot(window.on_stop)
         assert window.client is not None and window.client is not first_client
         assert ("keeps only 10 s" in window.cache_size_hint.text()) is not confirms
         # Any other connection forgets it.
@@ -169,7 +170,7 @@ def test_stop_supersedes_pending_open_without_late_player_load(window, monkeypat
         client.open_session = slow
         opening = asyncio.create_task(window._start_session("show.mkv", "server_file"))
         await started.wait()
-        await window.on_stop()
+        await run_slot(window.on_stop)
         await opening
         assert ("closed",) in events
         assert window.player.started is None
@@ -211,12 +212,12 @@ def test_scrub_release_seeks_once_cancel_sends_nothing_and_short_seeks_bound(win
         window._position_s = 20
         window.seek_slider.setValue(700)
         window._scrub_preview(700)
-        await window.on_seek()
+        await run_slot(window.on_seek)
         assert seeks == [70]
         window.seek_slider.setSliderDown(True)
         window._scrub_preview(500)
         window.seek_slider.keyPressEvent(QKeyEvent(QKeyEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
-        await window.on_seek()
+        await run_slot(window.on_seek)
         assert seeks == [70]
     asyncio.run(scenario())
 
@@ -338,12 +339,12 @@ def test_browser_restores_expansion_selection_and_name_sort_fallback(window):
         client = FakeLibraryClient()
         await window._adopt_connected_client(client, {"server_name": "test", "models": [{"name": "passthrough"}], "library": True})
         folder = window.server_model.item(0)
-        await window.on_server_directory_expanded(folder.index())
+        await run_slot(window.on_server_directory_expanded, folder.index())
         window.server_tree.expand(folder.index())
         window.server_tree.setCurrentIndex(folder.child(0).index())
         window.browser_panel.setCurrentWidget(window.server_browser_panel)
-        window.settings.browser_sort = "mtime"
-        await window.on_refresh_server_library()
+        window.sort_combo.setCurrentIndex(window.sort_combo.findData("mtime"))
+        await run_slot(window.on_sort_changed, window.sort_combo.currentIndex())
         restored = window.server_model.item(0)
         assert window.server_tree.isExpanded(restored.index())
         assert window.server_tree.currentIndex().data(Qt.UserRole) == "Shows/Episode.mkv"
@@ -369,7 +370,7 @@ def test_stale_library_refresh_cannot_replace_latest_listing(window):
         window._ensure_server_tab()
         first = asyncio.create_task(window.on_refresh_server_library.__wrapped__(window))
         await asyncio.sleep(0)
-        await window.on_refresh_server_library()
+        await run_slot(window.on_refresh_server_library)
         old.set()
         await first
         assert window.server_model.item(0).text() == "new.mkv"
@@ -470,16 +471,20 @@ def test_skip_buttons_default_to_85_s_and_follow_the_setting(window, monkeypatch
     assert window.seek_back_btn.text() == "\u22121:25"
     async def scenario():
         await window._start_session("show.mkv", "server_file")
+        async def skipped(button):
+            button.click()  # starts the seek and does not wait for it
+            async with asyncio.timeout(5):
+                while events[-1][0] != "seek":
+                    await asyncio.sleep(0)
+            return events.pop()
         window._on_position(100.0)
-        await window.on_skip(1)
-        assert events[-1] == ("seek", 185000)
+        assert await skipped(window.seek_forward_btn) == ("seek", 185000)
         window._on_position(185.0)
         window.fast_forward_spin.setValue(30)
         assert window.settings.fast_forward_s == 30
         assert window.seek_forward_btn.text() == "+0:30"
         assert window.seek_back_btn.text() == "\u22120:30"
-        await window.on_skip(-1)
-        assert events[-1] == ("seek", 155000)
+        assert await skipped(window.seek_back_btn) == ("seek", 155000)
         assert not errors
     asyncio.run(scenario())
 
@@ -679,14 +684,14 @@ def test_model_pick_is_saved_only_from_the_servers_list(monkeypatch, tmp_path):
         events, errors = setup_lifecycle(window, monkeypatch)
         async def scenario():
             # Activating the pre-connection placeholder chooses nothing.
-            await window.on_model_changed(0)
+            await run_slot(window.on_model_changed, 0)
             assert not window.settings.model_chosen
             await window._adopt_connected_client(
                 LifecycleClient(events), {"server_name": "test", "models": [{"name": m} for m in AUTO_FIRST]})
             assert window.model_combo.currentText() == "Auto"
             # A pick from the server's list is saved before any session opens.
             window.model_combo.setCurrentIndex(window.model_combo.findText("4x-Anime"))
-            await window.on_model_changed(window.model_combo.currentIndex())
+            await run_slot(window.on_model_changed, window.model_combo.currentIndex())
             assert window.settings.model_chosen and window.settings.model == "4x-Anime"
             assert not errors
         asyncio.run(scenario())

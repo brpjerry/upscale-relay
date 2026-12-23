@@ -231,7 +231,7 @@ async def exercise(window, clock, args):
     try:
         if args.server:
             window.host_edit.setText(args.server)
-            await window.on_connect()
+            await window._run_transition(window._connect)
             assert window.client is not None, errors
             window.model_combo.setCurrentText(args.model)
             window.tier_combo.setCurrentIndex(max(0, window.tier_combo.findData(args.tier)))

@@ -22,7 +22,7 @@ from desktop_client.options import DesktopOptions
 from relay_server.server import RelayServer
 from upscale_cli.sample import make_sample
 from ports import free_port_pair
-from qt_helpers import playback_loop
+from qt_helpers import playback_loop, run_slot
 
 
 def test_input_conf_pause_survives_seek_restart_and_fallback(tmp_path, monkeypatch):
@@ -74,7 +74,7 @@ def test_input_conf_pause_survives_seek_restart_and_fallback(tmp_path, monkeypat
         await server.start()
         try:
             window.host_edit.setText(f"127.0.0.1:{server.port}")
-            await window.on_connect()
+            await run_slot(window.on_connect)
             await window._start_session(str(source_path), "uplink")
             await wait_for(lambda: player._epoch_released and window._position_s > 1)
             assert not window._paused
@@ -110,9 +110,9 @@ def test_input_conf_pause_survives_seek_restart_and_fallback(tmp_path, monkeypat
             await native_pause(True)
 
             # The toolbar and Space still toggle the adopted state, once.
-            await window.on_play_pause()
+            await run_slot(window.on_play_pause)
             await wait_for(lambda: player.mpv.pause is False)
-            await window.on_play_pause()
+            await run_slot(window.on_play_pause)
             await wait_for(lambda: player.mpv.pause is True)
             await asyncio.sleep(0.3)
             assert window._paused
@@ -120,7 +120,7 @@ def test_input_conf_pause_survives_seek_restart_and_fallback(tmp_path, monkeypat
             # file stops were taken for the user's.
             assert flashes == [True, False, True, False, True, False, True]
             assert not errors, errors
-            await window.on_stop()
+            await run_slot(window.on_stop)
         finally:
             window._closing = True
             await window._run_transition(window._teardown_session)

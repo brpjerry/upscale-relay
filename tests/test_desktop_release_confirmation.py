@@ -18,6 +18,7 @@ pytest.importorskip("PySide6")
 pytest.importorskip("qasync")
 
 import desktop_client.main_window as main_window
+from qt_helpers import run_slot
 from test_server_library_gui import window, FakeSessionClient  # noqa: F401
 
 HOME = ("media-server", 8590)
@@ -186,7 +187,7 @@ def test_session_never_released_stays_the_hard_stop(window, world):
         world.control_dead = True
         reason = "the server still lists session session-1 60 s after its teardown went unacknowledged"
         world.status_error = main_window.TeardownNotConfirmedError(reason, session_id="session-1")
-        await window.on_stop()
+        await run_slot(window.on_stop)
         replacement = world.clients[-1]
         assert world.count("wait") == 1 and replacement.closed
         assert window.client is None
@@ -198,7 +199,7 @@ def test_session_never_released_stays_the_hard_stop(window, world):
         # A manual Connect clears the stop, not the question.
         world.control_dead, world.status_error = False, None
         window.host_edit.setText("media-server:8590")
-        await window.on_connect()
+        await run_slot(window.on_connect)
         assert window.conn_label.text() == "connected: test"
         assert window._unreleased_session == ("session-1", *HOME)
         opening = asyncio.ensure_future(window._start_session("next.mkv", "server_file"))
@@ -219,7 +220,7 @@ def test_no_session_opens_while_the_release_is_pending(window, world):
     async def scenario():
         await window._start_session("show.mkv", "server_file")
         world.control_dead = True
-        stopping = asyncio.ensure_future(window.on_stop())
+        stopping = run_slot(window.on_stop)
         await until(lambda: world.count("wait") == 1)
         waiting_client = window.client
 
@@ -307,7 +308,7 @@ def test_unanswered_status_is_a_lost_connection_and_the_question_stays(window, w
         await window._start_session("show.mkv", "server_file")
         world.control_dead = True
         world.status_error = ConnectionError("could not ask the server whether session session-1 was released")
-        await window.on_stop()
+        await run_slot(window.on_stop)
         assert world.clients[-1].closed and window.client is None
         assert window.conn_label.text() == "disconnected"
         assert [title for title, _message in world.errors] == ["Connection failed"]
@@ -317,7 +318,7 @@ def test_unanswered_status_is_a_lost_connection_and_the_question_stays(window, w
         # Not a verdict: the next connection asks again and may be answered.
         world.control_dead, world.status_error = False, None
         window.host_edit.setText("media-server:8590")
-        await window.on_connect()
+        await run_slot(window.on_connect)
         world.release()
         await window._start_session("next.mkv", "server_file")
         assert world.count("wait") == 2
@@ -331,7 +332,7 @@ def test_failed_reconnect_after_an_unconfirmed_teardown_keeps_the_question(windo
     async def scenario():
         await window._start_session("show.mkv", "server_file")
         world.control_dead = world.unreachable = True
-        await window.on_stop()
+        await run_slot(window.on_stop)
         assert window.client is None
         assert window.conn_label.text() == "disconnected"
         assert not world.errors and not world.count("wait")
@@ -347,7 +348,7 @@ def test_reconnect_is_retried_while_the_network_comes_back(window, world):
         world.control_dead = True
         world.failing_connects = 2  # just resumed: the network is not up yet
         asyncio.get_running_loop().call_later(0.1, world.release)
-        await window.on_stop()
+        await run_slot(window.on_stop)
         assert world.count("connect failed") == 2 and world.count("wait") == 1
         assert window.client is world.clients[-1] and window.client.connected
         assert window.conn_label.text() == "connected: test"
@@ -406,7 +407,7 @@ def test_control_connection_lost_during_the_wait_is_replaced(window, world, monk
         await window._start_session("show.mkv", "server_file")
         world.control_dead = True
         if waiting_for == "stop":
-            following = asyncio.ensure_future(window.on_stop())
+            following = run_slot(window.on_stop)
         else:
             following = asyncio.ensure_future(window._start_session("other.mkv", "server_file"))
         await until(lambda: world.count("wait") == 1)
@@ -438,7 +439,7 @@ def test_reconnect_that_never_answers_is_bounded(window, world, monkeypatch):
         await window._start_session("show.mkv", "server_file")
         world.control_dead = world.silent = True
         async with asyncio.timeout(2):
-            await window.on_stop()
+            await run_slot(window.on_stop)
         assert world.clients[-1].closed and window.client is None
         assert window.conn_label.text() == "disconnected"
         assert not world.errors and not world.count("wait")
@@ -452,13 +453,13 @@ def test_another_server_does_not_answer_for_the_first(window, world):
     async def scenario():
         await window._start_session("show.mkv", "server_file")
         world.control_dead = world.unreachable = True
-        await window.on_stop()
+        await run_slot(window.on_stop)
         world.control_dead = world.unreachable = False
 
         # Asked there too (one machine can have two names), but its answer
         # settles nothing about the server that held the session.
         window.host_edit.setText("other-server:8590")
-        await window.on_connect()
+        await run_slot(window.on_connect)
         await window._start_session("there.mkv", "server_file")
         assert world.events[-3:] == [("wait", "session-1", "other-server"),
                                      ("released", "session-1", "other-server"),
@@ -466,11 +467,11 @@ def test_another_server_does_not_answer_for_the_first(window, world):
         assert window._unreleased_session == ("session-1", *HOME)
         # The resume token is a credential: never handed to another server.
         assert world.tokens == [("other-server", None)]
-        await window.on_stop()
-        await window.on_connect()  # disconnect
+        await run_slot(window.on_stop)
+        await run_slot(window.on_connect)  # disconnect
 
         window.host_edit.setText("media-server:8590")
-        await window.on_connect()
+        await run_slot(window.on_connect)
         opening = asyncio.ensure_future(window._start_session("here.mkv", "server_file"))
         await until(lambda: world.events[-1] == ("wait", "session-1", HOME[0]))
         await asyncio.sleep(0.05)
@@ -489,7 +490,7 @@ def test_teardown_that_names_no_session_is_the_hard_stop_as_before(window, world
     async def scenario():
         await window._start_session("show.mkv", "server_file")
         world.control_dead, world.names_session = True, False
-        await window.on_stop()
+        await run_slot(window.on_stop)
         assert window.client is None and len(world.clients) == 1
         assert window.conn_label.text() == "server teardown unconfirmed"
         assert world.errors == [("Server cleanup not confirmed", UNCONFIRMED)]
@@ -502,7 +503,7 @@ def test_closing_during_the_wait_does_not_wait_it_out(window, world):
     async def scenario():
         await window._start_session("show.mkv", "server_file")
         world.control_dead = True
-        stopping = asyncio.ensure_future(window.on_stop())
+        stopping = run_slot(window.on_stop)
         await until(lambda: world.count("wait") == 1)
         # What closeEvent runs.
         window._closing = True
@@ -521,7 +522,7 @@ def test_disconnecting_with_a_dead_control_keeps_the_question(window, world):
     async def scenario():
         await window._start_session("show.mkv", "server_file")
         world.control_dead = True
-        await window.on_connect()  # the Disconnect button
+        await run_slot(window.on_connect)  # the Disconnect button
         assert window.client is None and window.conn_label.text() == "disconnected"
         assert not world.errors and not world.count("wait")
         assert window._unreleased_session == ("session-1", *HOME)
@@ -533,7 +534,7 @@ def test_local_fallback_proceeds_and_remembers_the_unreleased_session(window, wo
     async def scenario():
         await window._start_session("/videos/show.mkv", "uplink")
         world.control_dead = True
-        await window.on_fallback()
+        await run_slot(window.on_fallback)
         assert window._session_source == "local"
         assert window.player.local_playback[0] == "/videos/show.mkv"
         assert window.client is None and window.conn_label.text() == "disconnected"
@@ -543,7 +544,7 @@ def test_local_fallback_proceeds_and_remembers_the_unreleased_session(window, wo
 
         world.control_dead = False
         window.host_edit.setText("media-server:8590")
-        await window.on_connect()
+        await run_slot(window.on_connect)
         opening = asyncio.ensure_future(window._start_session("/videos/next.mkv", "uplink"))
         await until(lambda: world.count("wait") == 1)
         await asyncio.sleep(0.05)

@@ -23,7 +23,7 @@ from desktop_client.options import DesktopOptions
 from relay_server.server import RelayServer
 from upscale_cli.sample import make_sample
 from ports import free_port_pair
-from qt_helpers import playback_loop
+from qt_helpers import playback_loop, run_slot
 
 
 @pytest.mark.parametrize("source", ["uplink", "server_file"])
@@ -70,7 +70,7 @@ def test_passthrough_resume_restart_seek_reopen_and_autoplay(tmp_path, monkeypat
         await server.start()
         try:
             window.host_edit.setText(f"127.0.0.1:{server.port}")
-            await window.on_connect()
+            await run_slot(window.on_connect)
             key = window._key_for(source, path)
             window.history.save(key, 12.0, 120.0)
             positions = []
@@ -80,7 +80,7 @@ def test_passthrough_resume_restart_seek_reopen_and_autoplay(tmp_path, monkeypat
             assert positions and min(positions) >= 11.5
             assert window.player_status.isHidden()
             assert window.client.buffered_ms > 0  # diagnostics visibility never disables pacing
-            await window.on_play_pause()
+            await run_slot(window.on_play_pause)
             before = window._position_s
             window.audio_delay.setValue(0.2)
             window.sub_delay.setValue(-0.1)
@@ -97,7 +97,7 @@ def test_passthrough_resume_restart_seek_reopen_and_autoplay(tmp_path, monkeypat
             assert window._paused
             assert abs(window._position_s - 20) < 1
             window._save_history()
-            await window.on_stop()
+            await run_slot(window.on_stop)
             await window._start_session(path, source)
             await wait_for(lambda: window._pending_seek_s is None and window._position_s >= 19)
             assert not window._paused
@@ -105,7 +105,7 @@ def test_passthrough_resume_restart_seek_reopen_and_autoplay(tmp_path, monkeypat
             await wait_for(lambda: window._session_path == next_source_path)
             assert window.history.entries[key].watched
             assert not errors
-            await window.on_stop()
+            await run_slot(window.on_stop)
         finally:
             window._closing = True
             await window._run_transition(window._teardown_session)

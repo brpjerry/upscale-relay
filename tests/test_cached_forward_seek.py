@@ -338,7 +338,7 @@ def test_cached_forward_seek_keeps_epoch_and_cache_across_play_and_pause(tmp_pat
     pytest.importorskip("qasync")
     pytest.importorskip("mpv")
     from relay_server.server import RelayServer
-    from qt_helpers import playback_loop
+    from qt_helpers import playback_loop, run_slot
 
     src = tmp_path / "av.mkv"
     _make_av_sample(src, duration_s=60, fps=24)
@@ -361,7 +361,7 @@ def test_cached_forward_seek_keeps_epoch_and_cache_across_play_and_pause(tmp_pat
         await server.start()
         try:
             window.host_edit.setText(f"127.0.0.1:{server.port}")
-            await window.on_connect()
+            await run_slot(window.on_connect)
             await window._start_session(path, source)
             await wait_for(lambda: (
                 window.player._epoch_released
@@ -378,7 +378,7 @@ def test_cached_forward_seek_keeps_epoch_and_cache_across_play_and_pause(tmp_pat
             assert not window._paused and not window.player.mpv.pause
 
             # 2) Paused forward seek inside cache: stays paused on the same epoch.
-            await window.on_play_pause()
+            await run_slot(window.on_play_pause)
             await wait_for(lambda: window.player.mpv.pause is True)
             await window._seek_to_seconds(25.0)
             assert window.client.epoch == initial_epoch
@@ -391,7 +391,7 @@ def test_cached_forward_seek_keeps_epoch_and_cache_across_play_and_pause(tmp_pat
             await wait_for(lambda: window._pending_seek_s is None and abs(window._position_s - 5.0) < 1.0)
             assert window._paused and window.player.mpv.pause
             assert not errors
-            await window.on_stop()
+            await run_slot(window.on_stop)
         finally:
             window._closing = True
             await window._run_transition(window._teardown_session)
@@ -422,7 +422,7 @@ def test_cached_forward_seek_wakes_backpressure_and_extends_live_cache(tmp_path,
     import desktop_client.mpv_view as mv
     import relay_server.pipeline as server_pipeline
     from relay_server.server import RelayServer
-    from qt_helpers import playback_loop
+    from qt_helpers import playback_loop, run_slot
 
     src = tmp_path / "live.mkv"
     _make_av_sample(src, duration_s=90, fps=24)
@@ -461,7 +461,7 @@ def test_cached_forward_seek_wakes_backpressure_and_extends_live_cache(tmp_path,
         await server.start()
         try:
             window.host_edit.setText(f"127.0.0.1:{server.port}")
-            await window.on_connect()
+            await run_slot(window.on_connect)
             await window._start_session(src.name, "server_file")
             live = next(iter(server.sessions.values()))
             await wait_for(lambda: (
@@ -489,7 +489,7 @@ def test_cached_forward_seek_wakes_backpressure_and_extends_live_cache(tmp_path,
             ))
             assert window.client.epoch == initial_epoch
             assert not errors
-            await window.on_stop()
+            await run_slot(window.on_stop)
         finally:
             window._closing = True
             await window._run_transition(window._teardown_session)

@@ -86,7 +86,7 @@ async def exercise(window, args):
             window._duration_s = player._observation("duration") or window._duration_s
     else:
         window.host_edit.setText(args.server)
-        await window.on_connect()
+        await window._run_transition(window._connect)
         assert window.client is not None, errors
         window.model_combo.setCurrentText(args.model)
         window.tier_combo.setCurrentIndex(max(0, window.tier_combo.findData(args.tier)))
@@ -160,7 +160,7 @@ async def exercise(window, args):
         if action.startswith("seek"):
             await window._seek_to_seconds(target, announce=False)
         elif action == "pause_toggle":
-            await window.on_play_pause()
+            await window._apply_pause(not window._paused)
         elif action == "fullscreen":
             window.toggle_fullscreen()
             fullscreen = not fullscreen

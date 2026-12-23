@@ -5,6 +5,7 @@ import asyncio
 import pytest
 pytest.importorskip("PySide6")
 
+from qt_helpers import run_slot
 from test_desktop_features_gui import LifecycleClient, setup_lifecycle
 from test_server_library_gui import window  # noqa: F401
 
@@ -74,8 +75,8 @@ def test_toggle_restarts_every_sdr_stream(window, monkeypatch, hdr, source_bits,
 
     async def scenario():
         await window._start_session("show.mkv", "server_file")
-        await window.on_ten_bit_video_changed(True)
-        await window.on_ten_bit_video_changed(False)
+        await run_slot(window.on_ten_bit_video_changed, True)
+        await run_slot(window.on_ten_bit_video_changed, False)
         assert restarts == expected
         assert not errors
 
@@ -95,7 +96,7 @@ def test_playing_locally_keeps_what_the_server_read_of_the_source(window, monkey
 
     async def scenario():
         await window._start_session("/videos/show.mkv", "uplink")
-        await window.on_fallback()
+        await run_slot(window.on_fallback)
         assert window._session_source == "local"
         assert window.player.local_hdr is expected
         assert not errors
@@ -116,14 +117,14 @@ def test_an_hdr_surface_reload_replays_the_local_file_or_waits_for_the_transitio
     async def scenario():
         window._session_source, window._session_path, window._position_s = "local", "/videos/show.mkv", 12.0
         window.player.source_hdr = True
-        await window._reload_for_hdr_surface()
+        await run_slot(window._reload_for_hdr_surface)
         assert window.player.local_playback == ("/videos/show.mkv", 12.0, window._paused)
         assert window.player.local_hdr is True  # as the player read the stream
         retried = []
         window.player.retry_hdr_check = lambda: retried.append(True)
         window._transitioning = True
         window.player.local_playback = None
-        await window._reload_for_hdr_surface()
+        await run_slot(window._reload_for_hdr_surface)
         window._transitioning = False
         assert retried == [True] and window.player.local_playback is None  # asked again later
 
