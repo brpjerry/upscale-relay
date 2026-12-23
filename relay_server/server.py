@@ -762,7 +762,12 @@ class RelayServer:
         self._stop_task = None
         try:
             self._media_server = await asyncio.start_server(
-                self.handle_media, host=self.listen or None, port=self.media_port)
+                self.handle_media, host=self.listen or None, port=self.media_port,
+                start_serving=False)  # which can fail too: stop() then closes it
+            if self.listen and len(self._media_server.sockets) != len(self.listen):
+                # asyncio passes over an address that the computer does not have.
+                raise OSError(f"cannot listen at every one of {', '.join(self.listen)}")
+            await self._media_server.start_serving()
             self._runner = web.AppRunner(self.app)
             await self._runner.setup()
             for address in self.listen or (None,):
@@ -897,10 +902,14 @@ async def main_async(args) -> None:
         log.info("server stopped")
 
 
-def _ip_address(value: str) -> str:
+def listen_address(value: str) -> str:
+    """The argument of --listen in its one usual spelling."""
     # Not a name, and never empty: asyncio opens "" on every interface.
+    value = value.strip()
+    if value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
     try:
-        return str(ipaddress.ip_address(value.strip().removeprefix("[").removesuffix("]")))
+        return str(ipaddress.ip_address(value))
     except ValueError as error:
         raise argparse.ArgumentTypeError(str(error)) from None
 
@@ -910,7 +919,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--models-dir", default="models")
     parser.add_argument("--port", type=int, default=8590)
     parser.add_argument(
-        "--listen", action="append", type=_ip_address, metavar="ADDRESS",
+        "--listen", action="append", type=listen_address, metavar="ADDRESS",
         help="IP address of this computer to accept connections on, for the control "
              "and the media port; repeat for several (default: every interface)",
     )

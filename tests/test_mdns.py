@@ -22,6 +22,7 @@ def test_primary_ipv4_is_none_or_non_loopback():
 import asyncio
 
 import pytest
+import zeroconf
 import zeroconf.asyncio
 
 from relay_server import mdns
@@ -35,7 +36,8 @@ class _TrackingZeroconf:
     register_gate: asyncio.Event | None = None
     unregister_error: BaseException | None = None
 
-    def __init__(self, **_kwargs):
+    def __init__(self, **kwargs):
+        self.interfaces = kwargs["interfaces"]
         self.registered = []
         self.unregistered = []
         self.closed = 0
@@ -73,14 +75,27 @@ def tracking_zeroconf(monkeypatch):
     (("0.0.0.0",), ["192.0.2.10"]),
     (("198.51.100.7", "127.0.0.1", "2001:db8::1", "203.0.113.5"), ["198.51.100.7", "203.0.113.5"]),
     (("127.0.0.1", "::1"), []),
+    (("::",), []),  # IPv6 only
+    (("::", "198.51.100.7"), ["198.51.100.7"]),
 ])
 def test_only_addresses_the_server_listens_on_are_announced(monkeypatch, listen, expected):
     monkeypatch.setattr(mdns, "primary_ipv4", lambda: "192.0.2.10")
     assert mdns.advertised_ipv4(listen) == expected
 
 
-def _advertiser():
-    return mdns.MdnsAdvertiser(8590, 8591, "upscale-relay", 1)
+def _advertiser(listen=()):
+    return mdns.MdnsAdvertiser(8590, 8591, "upscale-relay", 1, listen)
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("listen,interfaces", [
+    ((), zeroconf.InterfaceChoice.All),
+    (("0.0.0.0", "198.51.100.7"), zeroconf.InterfaceChoice.All),
+    (("198.51.100.7", "127.0.0.1"), ["198.51.100.7"]),
+])
+def test_only_networks_the_server_listens_on_hear_of_it(tracking_zeroconf, listen, interfaces):
+    asyncio.run(_advertiser(listen).start())
+    assert [zc.interfaces for zc in tracking_zeroconf.instances] == [interfaces]
 
 
 def test_failed_registration_closes_its_zeroconf(tracking_zeroconf):

@@ -105,7 +105,7 @@ def test_sigterm_stops_the_server_cleanly(tmp_path):
     (tmp_path / "models").mkdir()
     server = subprocess.Popen(
         [sys.executable, "-m", "relay_server.server", "--models-dir", str(tmp_path / "models"),
-         "--port", str(port), "--no-mdns", "--no-display-mapping"],
+         "--port", str(port), "--listen", "127.0.0.1", "--no-mdns", "--no-display-mapping"],
         cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         env=dict(os.environ, UPSCALE_RELAY_LOCK_DIR=str(tmp_path / "state"),
                  UPSCALE_RELAY_RUNTIME_DIR=str(tmp_path / "runtimes")),
@@ -127,7 +127,7 @@ def test_sigterm_stops_the_server_cleanly(tmp_path):
             server.kill()
             server.communicate()
     assert server.returncode == 0, output
-    assert "server stopped" in output
+    assert "only at 127.0.0.1" in output and "server stopped" in output
 
 
 # Bugs caught: 0, False positives: 0

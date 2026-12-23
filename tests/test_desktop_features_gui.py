@@ -272,8 +272,11 @@ def test_nearby_selection_is_explicit_and_does_not_connect(window):
     window.nearby_menu.actions()[0].trigger()
     assert window.host_edit.text() == "[::1]:8590"
     assert window.client is None
+    window._nearby_changed({"a": NearbyServer("Two networks", "192.0.2.7", 8590, ("198.51.100.7",))})
+    window.nearby_menu.actions()[1].trigger()
+    assert window.host_edit.text() == "198.51.100.7:8590"
     window._nearby_changed({})
-    assert window.host_edit.text() == "[::1]:8590"
+    assert window.host_edit.text() == "198.51.100.7:8590"
 
 
 def test_autoplay_walks_name_pages_skips_watched_and_retains_partial_resume(window):

@@ -275,6 +275,23 @@ def test_restart_announces_the_port_now_in_server_env(app, env_file, monkeypatch
 
 
 # Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("listen,shown", [
+    ("--listen [2001:DB8:0::7]", "[2001:db8::7]"),
+    ("--listen 0:0:0:0:0:0:0:0", "[::1]"),
+    ("--listen :: --listen 0.0.0.0", "192.0.2.10"),
+    ("", "192.0.2.10"),
+])
+def test_the_address_shown_is_one_that_works(app, env_file, monkeypatch, listen, shown):
+    monkeypatch.setattr("relay_server.mdns.primary_ipv4", lambda: "192.0.2.10")
+    env_file.write_text(f"RELAY_SERVER_ARGS={listen}\n")
+    tray, _notes = _tray(FakeService(RUNNING), env_file, monkeypatch)
+    try:
+        assert tray._connection_address() == f"Control {shown}:8590 · Media {shown}:8591"
+    finally:
+        tray.tray.hide()
+
+
+# Bugs caught: 0, False positives: 0
 def test_a_listening_address_is_shown_and_survives_a_save(app, env_file, monkeypatch):
     env_file.write_text("RELAY_SERVER_ARGS=--listen 192.0.2.7 --listen 127.0.0.1\n")
     tray, _notes = _tray(FakeService(RUNNING), env_file, monkeypatch)

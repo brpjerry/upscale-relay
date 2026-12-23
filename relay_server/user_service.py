@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .gui_settings import default_models_dir
+from .server import listen_address
 
 UNIT = "upscale-relay-server.service"
 _VARIABLE = "RELAY_SERVER_ARGS"
@@ -180,7 +181,7 @@ def _option_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
     parser.add_argument("--models-dir")
     parser.add_argument("--port", type=int, default=8590)
-    parser.add_argument("--listen", action="append")
+    parser.add_argument("--listen", action="append", type=listen_address)
     parser.add_argument("--ep", default="auto")
     parser.add_argument("--library", action="append")
     parser.add_argument("--no-mdns", action="store_true")

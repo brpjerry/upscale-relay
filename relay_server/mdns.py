@@ -38,13 +38,18 @@ def primary_ipv4() -> str | None:
         return None
 
 
+def _on_every_interface(listen: Iterable[str]) -> bool:
+    """For IPv4: a server at "::" takes IPv6 connections only."""
+    return not listen or "0.0.0.0" in listen
+
+
 def advertised_ipv4(listen: Iterable[str]) -> list[str]:
     """The IPv4 addresses to announce for a server that listens at ``listen``
     (nothing: every interface); empty when no other computer can use one."""
-    addresses = [ipaddress.ip_address(address) for address in listen]
-    if not addresses or any(address.is_unspecified for address in addresses):
+    if _on_every_interface(listen):
         primary = primary_ipv4()
         return [primary] if primary is not None else []
+    addresses = [ipaddress.ip_address(address) for address in listen]
     return [str(a) for a in addresses if a.version == 4 and not a.is_loopback]
 
 
@@ -63,7 +68,7 @@ class MdnsAdvertiser:
 
     async def start(self) -> None:
         try:
-            from zeroconf import IPVersion
+            from zeroconf import InterfaceChoice, IPVersion
             from zeroconf.asyncio import AsyncServiceInfo, AsyncZeroconf
         except ImportError:
             log.info("mDNS advertisement disabled: the 'zeroconf' package is not installed")
@@ -82,7 +87,11 @@ class MdnsAdvertiser:
             server=f"{hostname}.local.",
         )
         try:
-            zc = AsyncZeroconf(ip_version=IPVersion.V4Only)
+            # Networks the server does not listen on do not hear of it either.
+            zc = AsyncZeroconf(
+                interfaces=(InterfaceChoice.All if _on_every_interface(self.listen)
+                            else addresses),
+                ip_version=IPVersion.V4Only)
         except OSError as error:
             log.warning("mDNS advertisement disabled: %s", error)
             return
