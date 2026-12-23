@@ -16,9 +16,10 @@ A server can require pairing (`relay-server --require-pairing`, off by default).
 **Connect** then shows a field for a pairing code beside the address. Have the
 server show one (`relay-server --pair`), enter it and press **Pair**. That is
 needed once per server address. The credential is kept in
-`~/.local/state/upscale-relay/server-credentials.json`
-(`%LOCALAPPDATA%\upscale-relay` on Windows), which only you can read, and is sent
-only to the address it was made at. `relay-client --pair CODE` does the same, and
+`~/.local/state/upscale-relay/server-credentials.json` (or under
+`$XDG_STATE_HOME`), which only you can read. On Windows it is in
+`%LOCALAPPDATA%\upscale-relay`, with that folder's permissions. It is sent only to
+the address it was made at. `relay-client --pair CODE` does the same, and
 both use the same file. If the server revokes this computer, it asks again. The
 connection is not encrypted: see [Security status](PROTOCOL.md#7-security-status).
 

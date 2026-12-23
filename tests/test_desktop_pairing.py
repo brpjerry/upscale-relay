@@ -7,12 +7,13 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 pytest.importorskip("qasync")
-pytest.importorskip("mpv")
+pytest.importorskip("desktop_client.mpv_view")
 
 import av
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
+import relay_server.server as server_module
 import relay_server.session as session_module
 from desktop_client.main_window import MainWindow
 from desktop_client.options import DesktopOptions
@@ -63,7 +64,7 @@ def player(tmp_path, monkeypatch):
 
     async def run(scenario):
         pairing = Pairing(tmp_path / "server")
-        server = RelayServer("models", free_port_pair(), library_root=library, pairing=pairing)
+        server = RelayServer(str(tmp_path), free_port_pair(), library_root=library, pairing=pairing)
         await server.start()
         try:
             window.host_edit.setText(f"127.0.0.1:{server.port}")
@@ -133,6 +134,87 @@ def test_another_address_is_not_asked_for_a_code(player):
 
 
 # Bugs caught: 0, False positives: 0
+def test_a_late_refusal_does_not_ask_beside_another_address(player):
+    async def scenario(window, _server, _pairing, _errors):
+        new_client = window._new_client
+
+        def slow_client(*address):
+            client = new_client(*address)
+            connect = client.connect
+
+            async def answered_late():
+                try:
+                    return await connect()
+                finally:
+                    window.host_edit.setText("192.0.2.1:8590")
+            client.connect = answered_late
+            return client
+        window._new_client = slow_client
+        await run_slot(window.on_connect)
+        assert window.client is None
+        assert window.pair_code_edit.isHidden() and window.connect_btn.text() == "Connect"
+
+    player(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_code_that_worked_is_not_sent_again(player, tmp_path):
+    async def scenario(window, _server, pairing, errors):
+        (tmp_path / "file").write_text("in the way")
+        window.credentials = CredentialStore(tmp_path / "file" / "credentials.json")
+        await run_slot(window.on_connect)
+        window.pair_code_edit.setText(pairing.open_code())
+        new_client = window._new_client
+
+        def unlucky_client(*address):
+            client = new_client(*address)
+
+            async def dropped():
+                raise ConnectionError("dropped")
+            client.connect = dropped
+            return client
+        window._new_client = unlucky_client
+        await run_slot(window.on_connect)
+        assert [error[0] for error in errors] == ["Connection failed"]
+        assert window.pair_code_edit.isHidden() and window.connect_btn.isEnabled()
+        window._new_client = new_client
+        await run_slot(window.on_connect)  # with the credential, though it could not be saved
+        assert window.client is not None and len(pairing.devices()) == 1
+
+    player(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("playing", [False, True], ids=["idle", "playing"])
+def test_a_revoked_player_asks_for_a_code_by_itself(player, monkeypatch, playing):
+    monkeypatch.setattr(server_module, "PAIRING_CHECK_S", 0.2)
+
+    async def pair_and_play(window, pairing):
+        window.pair_code_edit.setText(pairing.open_code())
+        await run_slot(window.on_connect)
+        if playing:
+            await window._start_session("film.mkv", "server_file")
+            async with asyncio.timeout(20):
+                while window._position_s < 0.3:
+                    await asyncio.sleep(0.05)
+
+    async def scenario(window, _server, pairing, errors):
+        await run_slot(window.on_connect)
+        await pair_and_play(window, pairing)
+        assert errors == []
+        pairing.revoke(pairing.devices()[0].id)
+        async with asyncio.timeout(20):
+            while window.pair_code_edit.isHidden():
+                await asyncio.sleep(0.05)
+        assert window.client is None and window.connect_btn.text() == "Pair"
+        assert len(errors) == playing  # only that the playback ended
+        await pair_and_play(window, pairing)
+        assert window.client is not None and len(errors) == playing
+
+    player(scenario)
+
+
+# Bugs caught: 0, False positives: 0
 def test_audio_from_the_servers_file_plays_with_the_credential(player, monkeypatch):
     # The server cannot put the audio into its stream: mpv fetches the file.
     def unusable(_path):
@@ -145,6 +227,7 @@ def test_audio_from_the_servers_file_plays_with_the_credential(player, monkeypat
         await run_slot(window.on_connect)
         messages = []
         window.player.log_message.connect(lambda *args: messages.append(" ".join(args)))
+        window.player.mpv["http-header-fields"] = ["X-Own: 1"]
         await window._start_session("film.mkv", "server_file")
         async with asyncio.timeout(20):
             while window._position_s < 1:
@@ -153,6 +236,8 @@ def test_audio_from_the_servers_file_plays_with_the_credential(player, monkeypat
         assert window.player._source_path == f"http://127.0.0.1:{server.port}/media/film.mkv"
         assert any(track["type"] == "audio" and track.get("external")
                    for track in window.player.mpv.track_list)
+        # What a script or a key binding opens next gets no credential.
+        assert window.player.mpv["http-header-fields"] == ["X-Own: 1"]
         assert errors == []
         assert not any(window.client.credential in message for message in messages)
 

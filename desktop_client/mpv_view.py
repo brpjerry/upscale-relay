@@ -690,6 +690,7 @@ class MpvPlayerView(QOpenGLWidget):
         self._task: asyncio.Task | None = None
         self._stats_task: asyncio.Task | None = None
         self._source_path: str | None = None
+        self._http_headers_lock = threading.Lock()
         self._downlink_codec: str | None = None
         self._source_has_audio = True
         self._local_playback = False
@@ -1742,11 +1743,18 @@ class MpvPlayerView(QOpenGLWidget):
                     chosen_audio is None if source_has_audio
                     else chosen_subtitle is None and not subtitle_choice_made
                 )
-                self.mpv["http-header-fields"] = headers
-                self.mpv.command(
-                    "audio-add" if source_has_audio else "sub-add", source,
-                    "select" if select else "auto",
-                )
+                # The header is for this file only, and mpv has one setting
+                # for all: what a script or a key binding opens must not get it.
+                with self._http_headers_lock:
+                    before = self.mpv["http-header-fields"]
+                    self.mpv["http-header-fields"] = [*before, *headers]
+                    try:
+                        self.mpv.command(
+                            "audio-add" if source_has_audio else "sub-add", source,
+                            "select" if select else "auto",
+                        )
+                    finally:
+                        self.mpv["http-header-fields"] = before
 
                 # Unlike Android's MediaCodec build, desktop mpv does not
                 # reliably publish audio-pts while pause=yes holds the epoch.

@@ -72,18 +72,25 @@ class CredentialStore:
 
     def __init__(self, path: Path | None = None):
         self.path = path if path is not None else default_store_path()
-        self._added: dict[str, str] = {}  # works for this run even if it cannot be saved
+        self._unsaved: dict[str, str] = {}  # what could not be saved works for this run
 
     def get(self, host: str, port: int) -> str | None:
-        credential = {**self._read(), **self._added}.get(_key(host, port))
+        try:
+            saved = self._read()
+        except OSError as error:
+            log.warning("cannot read %s: %s", self.path, type(error).__name__)
+            saved = {}
+        credential = {**saved, **self._unsaved}.get(_key(host, port))
         if isinstance(credential, str) and _CREDENTIAL.fullmatch(credential):
             return credential
         return None
 
     def set(self, host: str, port: int, credential: str) -> None:
         """Raises OSError if it cannot be saved."""
-        self._added[_key(host, port)] = credential
-        saved = {**self._read(), **self._added}
+        key = _key(host, port)
+        self._unsaved[key] = credential
+        # Read again: relay-client and the player write the same file.
+        saved = {**self._read(), key: credential}
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         # mkstemp creates the file for its owner only.
         descriptor, temporary = tempfile.mkstemp(dir=self.path.parent, prefix=".credentials-")
@@ -94,14 +101,15 @@ class CredentialStore:
         except BaseException:
             os.unlink(temporary)
             raise
+        del self._unsaved[key]
 
     def _read(self) -> dict:
         try:
             saved = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return {}
-        except (OSError, ValueError) as error:
-            log.warning("cannot read %s: %s", self.path, type(error).__name__)
+        except ValueError:
+            log.warning("%s is damaged", self.path)
             return {}
         return saved if isinstance(saved, dict) else {}
 

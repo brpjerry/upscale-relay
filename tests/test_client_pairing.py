@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from aiohttp import web
 
 from ports import free_port_pair
 from relay_client_core import (
@@ -120,6 +123,58 @@ def test_a_credential_is_kept_per_address_in_a_private_file(tmp_path):
 
 
 # Bugs caught: 0, False positives: 0
+def test_programs_that_share_the_file_keep_each_others_credentials(tmp_path, monkeypatch):
+    path = tmp_path / "credentials.json"
+    player, command = CredentialStore(path), CredentialStore(path)
+    player.set("a", 1, "revoked")
+    command.set("a", 1, "newer")
+    assert player.get("a", 1) == "newer"
+    player.set("b", 1, "other")
+    assert CredentialStore(path).get("a", 1) == "newer"
+
+    def unreadable(*_args, **_kwargs):
+        raise PermissionError
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "read_text", unreadable)
+        with pytest.raises(OSError):
+            player.set("c", 1, "third")
+    assert CredentialStore(path).get("a", 1) == "newer"
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_failed_resume_does_not_log_the_credential(caplog):
+    caplog.set_level(logging.DEBUG)
+
+    async def unavailable(_request):
+        raise web.HTTPServiceUnavailable()
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_get("/control", unavailable)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        port = free_port_pair()
+        await web.TCPSite(runner, "127.0.0.1", port).start()
+        client = RelayClient("127.0.0.1", port)
+        client.credential = "the-credential"
+        client.session = SimpleNamespace(session_id="s", resume_token="t", resume_grace_s=60)
+        resuming = asyncio.create_task(client._resume_loop())
+        try:
+            async with asyncio.timeout(10):
+                while "resume attempt failed" not in caplog.text:
+                    await asyncio.sleep(0.02)
+        finally:
+            resuming.cancel()
+            await asyncio.gather(resuming, return_exceptions=True)
+            client.session = None
+            await client.close()
+            await runner.cleanup()
+
+    asyncio.run(scenario())
+    assert "503" in caplog.text and "the-credential" not in caplog.text
+
+
+# Bugs caught: 0, False positives: 0
 @pytest.mark.parametrize("content", ["", "[]", '{"a:1": 5}', '{"a:1": "x\\r\\nCookie: y"}'])
 def test_an_unusable_credential_file_is_no_credential(tmp_path, content):
     path = tmp_path / "credentials.json"
@@ -145,16 +200,17 @@ def test_relay_client_pairs_once(tmp_path):
     make_sample(str(film), frames=10, width=64, height=64, fps=10)
 
     async def scenario(server, pairing, _client):
-        async def run(*arguments) -> tuple[int, str]:
+        async def run(*arguments, state=tmp_path / "client") -> tuple[int, str]:
             done = await asyncio.to_thread(
                 subprocess.run,
                 [sys.executable, "-m", "relay_client_core.cli", str(film), "--port", str(server.port),
                  "--tier", "lossless-ffv1", "--display", "64x64", *arguments],
                 cwd=ROOT, text=True, capture_output=True, timeout=90,
-                env={**os.environ, "XDG_STATE_HOME": str(tmp_path / "client"),
-                     "LOCALAPPDATA": str(tmp_path / "client")})
+                env={**os.environ, "XDG_STATE_HOME": str(state), "LOCALAPPDATA": str(state)})
             return done.returncode, done.stdout + done.stderr
 
+        status, output = await run()
+        assert status == 1 and "add --pair CODE" in output and "Traceback" not in output
         code = pairing.open_code()
         status, output = await run("--pair", "000000" if code != "000000" else "000001")
         assert status == 1 and "wrong or no longer valid" in output and "Traceback" not in output
@@ -165,5 +221,8 @@ def test_relay_client_pairs_once(tmp_path):
         assert len(pairing.devices()) == 1
         saved = json.loads(next((tmp_path / "client").rglob("*.json")).read_text())
         assert not any(credential in output for credential in saved.values())
+        # Where it cannot be saved, it still works this time. The film is no folder.
+        status, output = await run("--pair", pairing.open_code(), state=film)
+        assert status == 0 and "for this run only" in output, output
 
     _serve(tmp_path, scenario)

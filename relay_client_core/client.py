@@ -928,7 +928,8 @@ class RelayClient:
                 break
             except (OSError, aiohttp.ClientError, asyncio.TimeoutError, RuntimeError,
                     ValueError) as err:
-                log.info("resume attempt failed: %r", err)
+                # Not its repr, which holds the request's headers.
+                log.info("resume attempt failed: %s: %s", type(err).__name__, err)
             else:
                 # No await between this check and success: a connection that
                 # dropped again during the catch-up is another attempt.
