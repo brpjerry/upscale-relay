@@ -541,9 +541,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
             ("Framing", self.fit_combo, "Fit keeps the whole image; Crop fills the display."),
             ("Resize filter", self.resize_combo, "Choose how the upscaled image is fitted to the display."),
         ):
-            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            combo.setMinimumContentsLength(24)
-            combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            self._bound_settings_combo(combo)
             combo.setToolTip(help_text)
             form.addRow(label, combo)
         form.insertRow(2, self.ten_bit_video_check)  # qualifies the stream quality
@@ -1417,6 +1415,14 @@ class MainWindow(DesktopFeatures, QMainWindow):
                 self._pacing_timer.start()
             else:
                 self._fullscreen_hdr()
+
+    @staticmethod
+    def _bound_settings_combo(combo: QComboBox) -> None:
+        """Keep a long entry from making the settings sheet wider than it shows.
+        The opened list still grows to its longest entry."""
+        combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(24)
+        combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
     @staticmethod
     def _bound_track_combo(combo: QComboBox) -> None:

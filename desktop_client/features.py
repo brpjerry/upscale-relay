@@ -90,6 +90,7 @@ class DesktopFeatures:
                 widget.editingFinished.connect(lambda: self._edit_mpv_default("slang", self.mpv_controls["slang"].text()))
             else:
                 widget = QComboBox()
+                self._bound_settings_combo(widget)
                 for label, value in choices[name]:
                     widget.addItem(label, value)
                 widget.activated.connect(lambda _index, key=name: self._edit_mpv_default(key, self.mpv_controls[key].currentData()))
