@@ -135,12 +135,13 @@ def test_nothing_in_the_settings_sheet_is_cut_off_at_its_right_edge(window):
     assert scroll.widget().width() <= scroll.viewport().width()
     # A dropdown too narrow for its longest entry still lists it in full.
     combo = window.mpv_controls["video-sync"]
-    longest = max((combo.itemText(row) for row in range(combo.count())), key=len)
     combo.showPopup()
     try:
         QApplication.instance().processEvents()
         view = combo.view()
-        assert view.viewport().width() >= view.fontMetrics().horizontalAdvance(longest)
+        metrics = view.fontMetrics()
+        widest = max(metrics.horizontalAdvance(combo.itemText(row)) for row in range(combo.count()))
+        assert view.viewport().width() >= widest + 2 * 8  # the theme's padding beside an item
     finally:
         combo.hidePopup()
 
