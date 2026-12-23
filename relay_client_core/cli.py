@@ -222,7 +222,7 @@ async def _run_session(args, client, resources: ExitStack) -> int:
 
     print(f"downlink packets: {sim.received_packets}, eos: {sim.eos}")
     source_error = getattr(client, "source_error", None)
-    if source_error:  # the client ended the downlink: reading the file failed
+    if source_error:  # the downlink ended early
         print(f"relay-client: {source_error}", file=sys.stderr)
         return 1
     if epoch_file is not None and epoch_file.tell():

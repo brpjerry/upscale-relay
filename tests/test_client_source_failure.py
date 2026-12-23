@@ -68,6 +68,40 @@ def test_source_read_failure_ends_the_downlink_with_the_error(sample_file, monke
     asyncio.run(scenario())
 
 
+# Bugs caught: 0, False positives: 0
+def test_the_servers_reason_for_giving_up_reaches_the_consumer(sample_file, monkeypatch, tmp_path):
+    # It arrives on the control connection while playback only sees the
+    # downlink end, and was shown as "downlink closed".
+    class UndecodableTrack(VideoTrack):
+        def media_packet(self, *args, **kwargs):
+            packet = super().media_packet(*args, **kwargs)
+            packet.payload = bytes(len(packet.payload))
+            return packet
+
+    monkeypatch.setattr(client_module, "VideoTrack", UndecodableTrack)
+
+    async def scenario():
+        server = RelayServer(str(tmp_path / "models"), free_port_pair())
+        await server.start()
+        client = RelayClient("127.0.0.1", server.port)
+        try:
+            await client.connect()
+            await client.open_session(SessionConfig(
+                path=sample_file, model="passthrough", quality_tier="lossless-ffv1",
+                display_w=64, display_h=64,
+            ))
+            await client.attach_media()
+            await client.start_uplink()
+            await client.play()
+            assert await asyncio.wait_for(downlink_end(client), 15) is None
+            assert "the source video cannot be decoded" in client.source_error
+        finally:
+            await client.close()
+            await server.stop()
+
+    asyncio.run(scenario())
+
+
 # Bugs caught: 0, False positives: 1
 def test_cli_reports_a_source_read_failure_and_exits_nonzero(sample_file, monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(client_module, "VideoTrack", FailingTrack)

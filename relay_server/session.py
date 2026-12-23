@@ -993,6 +993,7 @@ class Session:
         return {
             "frames_in": p.stats.frames_in,
             "frames_out": p.stats.frames_out,
+            "packets_dropped": p.stats.packets_dropped,
             "fps": round(p.stats.fps, 2),
             "in_queue": p.in_q.qsize(),
             "down_queue": self.down_q.qsize(),
