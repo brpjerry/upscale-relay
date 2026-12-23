@@ -625,11 +625,12 @@ class MapperProcess:
                 return
             if not self._finishing:
                 raise self._failure("ffmpeg stopped mid-stream")
-            if self._mapped_what_it_decoded():
+            mapped = self._mapped_what_it_decoded()
+            if self._killed.is_set():  # a seek came during that wait
+                return
+            if mapped:
                 self.decoded_nothing = self.frames_out == 0
                 self.write_off()
-            elif self._killed.is_set():
-                return
             elif self.frames_out:  # the source is not to blame for the rest
                 log.warning("%s", self._failure("ffmpeg failed while finishing"))
             else:
