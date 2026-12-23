@@ -320,18 +320,25 @@ class DesktopFeatures:
                 or not getattr(self.client, "connected", True)):
             self._keep_up.pause()
             return
-        if (not self._keep_up.sample(time.monotonic(), sample.received_s, sample.starved)
+        if (not self._keep_up.sample(
+                time.monotonic(), sample.received_s, sample.starved, sample.speed)
                 or self._history_key in self._keep_up_told):
             return
         self._keep_up_told.add(self._history_key)
         session = getattr(self.client, "session", None)
         model = getattr(session, "model", None) or self.settings.model
         self.client_log.record("not_keeping_up", model=model, quality=self.settings.quality_tier)
-        upscales = model != "passthrough" and not getattr(session, "model_skipped_by_bounds", False)
-        self.video_notice.show_text(
-            "Video arrives slower than it plays. "
-            + ("A smaller model or a lower stream quality may help." if upscales
-               else "A lower stream quality may help."))
+        remedies = []
+        # Auto may have picked no model at all, which the session does not say.
+        if model != "passthrough" and not getattr(session, "model_skipped_by_bounds", False):
+            remedies.append("a smaller model")
+        lossy = [option["id"] for option in self._server_caps.get("quality_options") or []
+                 if not option.get("lossless")]
+        if not lossy or self.settings.quality_tier != lossy[-1]:  # listed from best to lowest
+            remedies.append("a lower stream quality")
+        self.video_notice.show_text("Video arrives slower than it plays. " + (
+            f"{' or '.join(remedies).capitalize()} may help." if remedies
+            else "Check the connection to the server."))
 
     def _key_for(self, source, path):
         host = self.client.host if self.client else self.settings.server_host

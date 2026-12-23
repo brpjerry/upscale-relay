@@ -2217,6 +2217,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self.client_log.record(
             "control_resuming", host=client.host, port=client.port,
             session=getattr(session, "session_id", None))
+        self._keep_up.restart()  # what stalls now is not a slow stream
         self.statusBar().showMessage(_RESUMING_NOTE)
 
     def _on_control_resumed(self, client) -> None:

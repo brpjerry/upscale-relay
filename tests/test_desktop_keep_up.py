@@ -1,4 +1,4 @@
-"""When the player says that the stream is not keeping up with playback, and how."""
+"""How the player says that a stream does not keep up (when: test_keep_up.py)."""
 import asyncio
 import os
 from types import SimpleNamespace
@@ -6,90 +6,6 @@ from types import SimpleNamespace
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-from desktop_client import keep_up
-from desktop_client.keep_up import KeepUpMonitor
-
-TICK_S = 0.5
-PLAY_AGAIN_S = 1.0  # mpv's cache-pause-wait: refilled this far, it plays on
-
-
-def play(monitor, rate, seconds, *, start=0.0, buffered=2.0, received=0.0):
-    """Play a stream that arrives at ``rate(t)`` seconds of video per second,
-    as the player does: dry, it waits for a second of video. Returns when the
-    monitor spoke, or None, and the state to go on from."""
-    now, starved = start, False
-    while now < start + seconds:
-        now += TICK_S
-        arrived = rate(now) * TICK_S
-        received += arrived
-        buffered = min(30.0, buffered + arrived)  # the server holds at its target
-        if not starved:
-            buffered -= TICK_S
-        if buffered <= 0:
-            buffered, starved = 0.0, True
-        elif buffered >= PLAY_AGAIN_S:
-            starved = False
-        if monitor.sample(now, received, starved):
-            return now
-    return None
-
-
-# Bugs caught: 0, False positives: 0
-@pytest.mark.parametrize("rate", [0.05, 0.3, 0.6, 0.9])
-def test_a_stream_that_stays_below_the_source_rate_is_reported(rate):
-    spoke = play(KeepUpMonitor(), lambda t: rate, 180)
-    assert spoke is not None
-    assert spoke > 15  # not while the pipeline is still starting
-
-
-# Bugs caught: 0, False positives: 0
-@pytest.mark.parametrize("pause_s", [2, 8, 15, 45])
-@pytest.mark.parametrize("after", [1.0, 3.0])
-def test_one_network_pause_is_not_reported(pause_s, after):
-    # The buffer runs dry, and the server then sends at the source rate, or
-    # catches up faster than it.
-    assert play(KeepUpMonitor(), lambda t: 0.0 if 60 <= t < 60 + pause_s else after, 300) is None
-
-
-# Bugs caught: 0, False positives: 0
-def test_a_pause_that_empties_the_buffer_twice_is_still_one_pause():
-    def rate(t):
-        return 0.0 if 60 <= t < 66 or 68 <= t < 70 or 72 <= t < 74 else 2.0
-    assert play(KeepUpMonitor(), rate, 200) is None
-
-
-# Bugs caught: 0, False positives: 0
-def test_a_slow_scene_that_the_buffer_carries_is_not_reported():
-    assert play(KeepUpMonitor(), lambda t: 0.7 if 60 <= t < 120 else 1.5, 200, buffered=25.0) is None
-
-
-# Bugs caught: 0, False positives: 0
-def test_a_stream_that_keeps_stalling_is_reported_though_it_catches_up():
-    # A second-long gap every ten seconds that a small buffer cannot carry.
-    monitor = KeepUpMonitor()
-    dry = (30.0, 45.0, 60.0)
-    now, spoke = 0.0, None
-    while now < 90 and spoke is None:
-        now += TICK_S
-        if monitor.sample(now, now, any(t <= now < t + 1 for t in dry)):
-            spoke = now
-    assert spoke == 60.0
-
-
-# Bugs caught: 0, False positives: 0
-def test_a_user_pause_and_a_seek_start_the_measurement_over():
-    monitor = KeepUpMonitor()
-    assert play(monitor, lambda t: 0.9, 40, buffered=30.0) is None
-    monitor.pause()  # the server fills the buffer meanwhile, and then holds
-    assert play(monitor, lambda t: 1.0, 60, start=100.0, buffered=30.0, received=80.0) is None
-    assert play(monitor, lambda t: 0.5, 15, start=160.0, buffered=0.5, received=140.0) is None
-    monitor.restart()
-    # Dry right after a seek is the pipeline starting, not a slow server.
-    assert play(monitor, lambda t: 0.5 if t < 212 else 2.0, 60, start=200.0, buffered=0.0) is None
-
-
-# -- the message --------------------------------------------------------------
 
 pytest.importorskip("PySide6")
 pytest.importorskip("qasync")
@@ -99,6 +15,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
 import desktop_client.features as features
+from desktop_client import keep_up
 from desktop_client.playback_state import PlaybackTelemetry
 from test_desktop_features_gui import setup_lifecycle
 from test_desktop_theme import wait_until, window  # noqa: F401 - the fixture
@@ -126,7 +43,6 @@ def test_the_message_appears_once_per_video_and_goes_away_by_itself(window, monk
     window.activateWindow()
     stream = SlowStream(window, monkeypatch)
     notice = window.video_notice
-    monkeypatch.setattr(notice, "_HOLD_MS", 300)
     notice._timer.setInterval(300)
 
     async def scenario():
@@ -182,6 +98,52 @@ def test_no_message_while_paused_or_playing_locally_or_without_the_server(window
         assert not window.video_notice.shown
 
     asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_lost_control_connection_starts_the_measurement_over(window, monkeypatch):
+    setup_lifecycle(window, monkeypatch)
+    window.show()
+    stream = SlowStream(window, monkeypatch)
+
+    async def scenario():
+        await window._start_session("a.mkv", "server_file")
+        stream.play(30)  # some stalls, the next one would be too many
+        assert window._keep_up._rebuffers and not window.video_notice.shown
+        window._on_control_resuming(window.client)
+        stream.play(14)  # still connected when the player looks, or again already
+        assert not window.video_notice.shown
+
+    asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("model,skipped,tier,advice", [
+    ("Some-Model", False, "hevc-qp4", "A smaller model or a lower stream quality may help."),
+    ("Some-Model", False, "hevc-qp18", "A smaller model may help."),
+    ("Some-Model", True, "lossless-hevc", "A lower stream quality may help."),
+    ("passthrough", False, "lossless-ffv1", "A lower stream quality may help."),
+    ("passthrough", False, "hevc-qp18", "Check the connection to the server."),
+])
+def test_the_message_only_suggests_what_can_be_changed(window, monkeypatch, model, skipped, tier, advice):
+    from upscale_cli.encode import QUALITY_OPTIONS
+    setup_lifecycle(window, monkeypatch)
+    window._server_caps = {"quality_options": list(QUALITY_OPTIONS)}
+    stream = SlowStream(window, monkeypatch)
+    logged = []
+
+    async def scenario():
+        await window._start_session("a.mkv", "server_file")
+        window.client.session = SimpleNamespace(
+            session_id="s", model=model, model_skipped_by_bounds=skipped)
+        window.settings.quality_tier = tier
+        monkeypatch.setattr(window.client_log, "record", lambda event, **fields: logged.append((event, fields)))
+        stream.play(60)
+
+    asyncio.run(scenario())
+    assert window.video_notice.text() == "Video arrives slower than it plays. " + advice
+    assert [fields for event, fields in logged if event == "not_keeping_up"] == [
+        {"model": model, "quality": tier}]
 
 
 # Bugs caught: 0, False positives: 0

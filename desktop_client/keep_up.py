@@ -16,8 +16,8 @@ WARM_UP_S = 15.0
 REBUFFERS = 3
 REBUFFER_WINDOW_S = 90.0
 REBUFFER_SPREAD_S = 20.0
-# Below the source rate: every one of these slices in a row. A short network
-# pause spoils one slice, or two that it straddles.
+# Below the rate that playback needs: every one of these slices in a row. A
+# short network pause spoils one slice, or two that it straddles.
 SLICE_S = 10.0
 SLOW_SLICES = 3
 SLOW_RATE = 0.95
@@ -44,9 +44,11 @@ class KeepUpMonitor:
         self._slow_slices = 0
         self._ran_dry = False
 
-    def sample(self, now: float, received_s: float | None, starved: bool) -> bool:
+    def sample(self, now: float, received_s: float | None, starved: bool,
+               speed: float = 1.0) -> bool:
         """``received_s``: the timestamp the received video reaches.
-        ``starved``: playback waits for the buffer. True: it is not keeping up."""
+        ``starved``: playback waits for the buffer. ``speed``: of playback.
+        True: it is not keeping up."""
         if self._warm_at is None:
             self._warm_at = now + WARM_UP_S
         ran_dry, self._starved = starved and not self._starved, starved
@@ -59,9 +61,10 @@ class KeepUpMonitor:
         if (len(self._rebuffers) >= REBUFFERS
                 and self._rebuffers[-1] - self._rebuffers[0] >= REBUFFER_SPREAD_S):
             return True
-        return self._below_source_rate(now, received_s, starved)
+        return self._too_slow(now, received_s, starved, SLOW_RATE * speed)
 
-    def _below_source_rate(self, now: float, received_s: float | None, starved: bool) -> bool:
+    def _too_slow(self, now: float, received_s: float | None, starved: bool,
+                  slow_rate: float) -> bool:
         if received_s is None:
             self.pause()
             return False
@@ -74,7 +77,7 @@ class KeepUpMonitor:
             return False
         rate = (received_s - received_before) / (now - since)
         self._slice = (now, received_s)
-        if not 0 < rate < SLOW_RATE:
+        if not 0 < rate < slow_rate:
             # Keeping up, or nothing at all: an interruption, not a slow server.
             self._slow_slices, self._ran_dry = 0, starved
             return False

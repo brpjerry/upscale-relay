@@ -85,7 +85,7 @@ _MIB = 1024 * 1024
 
 # Properties the periodic stats read, kept current by mpv's event thread.
 _OBSERVED_PROPERTIES = (
-    "time-pos", "duration", "avsync", "frame-drop-count",
+    "time-pos", "duration", "avsync", "frame-drop-count", "speed",
     "demuxer-cache-duration", "demuxer-cache-state", "paused-for-cache", "seeking", "path",
     "volume", "mute", "audio-delay", "sub-delay", "aid", "sid",
     "hwdec-current", "video-params",
@@ -2259,7 +2259,7 @@ class MpvPlayerView(QOpenGLWidget):
                     if self._received_pts is not None and self._relay_eos_epoch is None
                     and not self._local_playback else None
                 ),
-                starved=buffering,
+                starved=buffering, speed=_prop("speed") or 1.0,
             ))
             if buffering != was_buffering:
                 was_buffering = buffering
