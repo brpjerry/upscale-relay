@@ -112,10 +112,11 @@ _DAMAGED_PACKET_ERRORS = (
     av.error.ArgumentError,
     av.error.BlockingIOError,
 )
-# Packets refused with no frame decoded in between before the source counts as
-# undecodable. One damaged keyframe can spoil everything up to the next one, so
-# this is longer than a keyframe interval (~40 s at 24 fps). A refused packet
-# costs next to nothing, so an undecodable source still gets there quickly.
+# Packets refused (or, on a display-mapped epoch, without a frame) with no frame
+# decoded in between before the source counts as undecodable. One damaged
+# keyframe can spoil everything up to the next one, so this is longer than a
+# keyframe interval (~40 s at 24 fps). A refused packet costs next to nothing,
+# so an undecodable source still gets there quickly.
 MAX_REFUSED_PACKETS = 1000
 _DROP_LOG_INTERVAL_S = 10.0
 
@@ -399,7 +400,9 @@ class AutoPreset:
 class PipelineStats:
     frames_in: int = 0
     frames_out: int = 0
-    packets_dropped: int = 0  # damaged source packets the decoder refused
+    # Damaged source packets the decoder refused; on a display-mapped epoch
+    # the packets whose frame never came out of the mapper's decoder.
+    packets_dropped: int = 0
     frames_reused: int = 0  # repeats of a held frame that the model was spared
     frames_modelled: int = 0
     last_pts_out: int = NO_TS
@@ -881,6 +884,7 @@ class Pipeline:
             on_frame=lambda frame: self._put_decoded(frame, epoch),
             on_item=lambda item: self._safe_put(self._q_dec, item),
             on_error=self._mapper_failed,
+            on_lost=self._mapper_lost,
         )
         try:
             self._spare_mapper = self._spawn_mapper(mapping)
@@ -922,6 +926,17 @@ class Pipeline:
         if not self._closed.is_set():
             log.error("%s", message)
             self.on_error(message)
+
+    def _mapper_lost(self, count: int, pts: int) -> None:
+        """``count`` packets, the first at ``pts``, gave no frame: a mapper's
+        decoder skips damage without telling (its reader thread, or the
+        decode thread once that epoch is given up)."""
+        self.stats.packets_dropped += count
+        if self._drop_log_due():
+            log.warning(
+                "%d %s packet(s) from %s on gave no frame to map (%d so far)",
+                count, self.video.codec, self._source_time(pts), self.stats.packets_dropped,
+            )
 
     def _describe_source(self, ctx: av.CodecContext) -> None:
         """Give a decoder what a demuxer would: extradata and coded size.
@@ -1402,10 +1417,16 @@ class Pipeline:
                 continue
             if pkt.eos:
                 if self._mapped_epoch:
-                    if self._mapper_proc is not None:
+                    proc = self._mapper_proc
+                    if proc is not None:
                         with self._abandoned_mapper_ok():
-                            self._mapper_proc.finish()  # its frames are all out
+                            proc.finish()  # its frames are all out
                         self._release_mapper()
+                        if proc.decoded_nothing and not self._source_decoded:
+                            raise SourceDecodeError(
+                                f"the source video cannot be decoded: the {self.video.codec} "
+                                "decoder gave no frame"
+                            )
                 else:
                     failure = None
                     try:
@@ -1441,9 +1462,17 @@ class Pipeline:
                 self.stats.frames_in += 1
                 # Its frames reach _put_decoded on the mapper's reader thread.
                 with self._abandoned_mapper_ok():
-                    self._ensure_mapper(pkt.epoch).send(
+                    proc = self._ensure_mapper(pkt.epoch)
+                    proc.send(
                         pkt.payload, pkt.pts if pkt.pts != NO_TS else None, pkt.keyframe,
                     )
+                    if not proc.gives_frames(MAX_REFUSED_PACKETS):
+                        self._release_mapper()
+                        proc.write_off()
+                        raise SourceDecodeError(
+                            f"the source video cannot be decoded: {MAX_REFUSED_PACKETS} "
+                            f"{self.video.codec} packets in a row gave no frame"
+                        )
                 send_ms = (time.perf_counter() - t0) * 1000
                 # Handing a packet over; while the mapper is the slowest stage
                 # this is its time per frame (the write waits for it).
@@ -1534,20 +1563,27 @@ class Pipeline:
         pts = av_pkt.pts
         if pts is not None:
             self._pending_dynamic.pop(pts, None)
-        now = time.monotonic()
-        if now >= self._next_drop_log:
-            self._next_drop_log = now + _DROP_LOG_INTERVAL_S
+        if self._drop_log_due():
             log.warning(
                 "dropped a damaged %s packet at %s (%d so far): %s",
-                self.video.codec,
-                f"{float(pts * self.video.time_base):.3f} s" if pts is not None else "an unknown time",
-                self.stats.packets_dropped, err,
+                self.video.codec, self._source_time(pts), self.stats.packets_dropped, err,
             )
         if self._refused_in_a_row >= MAX_REFUSED_PACKETS:
             raise SourceDecodeError(
                 f"the source video cannot be decoded: the {self.video.codec} decoder "
                 f"refused {self._refused_in_a_row} packets in a row"
             ) from err
+
+    def _drop_log_due(self) -> bool:
+        """Whether to log a loss now: the first, then one per interval."""
+        now = time.monotonic()
+        if now < self._next_drop_log:
+            return False
+        self._next_drop_log = now + _DROP_LOG_INTERVAL_S
+        return True
+
+    def _source_time(self, pts: int | None) -> str:
+        return f"{float(pts * self.video.time_base):.3f} s" if pts is not None else "an unknown time"
 
     _HW_PIX_FMTS = {"cuda", "d3d11", "d3d11va_vld", "vaapi", "qsv"}
 

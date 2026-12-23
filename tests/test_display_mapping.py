@@ -157,7 +157,7 @@ class _FakeProcess:
     in-band parameter sets suffice) and delivers frames tagged as the mapping
     would make them. The pictures themselves stay the source's."""
 
-    killed = False
+    killed = decoded_nothing = False
 
     def __init__(self, owner, mapping, *, codec, extradata, width, height, time_base,
                  prefilter=None):
@@ -170,7 +170,7 @@ class _FakeProcess:
         self._claimed = False
         self.held = []
 
-    def start(self, on_frame, on_item, on_error):
+    def start(self, on_frame, on_item, on_error, on_lost):
         self.started = True
         self._on_frame, self._on_item, self._on_error = on_frame, on_item, on_error
 
@@ -192,6 +192,9 @@ class _FakeProcess:
         packet.update(data)
         packet.pts, packet.time_base = pts, self._time_base
         self._deliver(self._decoder.decode(packet))
+
+    def gives_frames(self, packets):
+        return True
 
     def hold(self, item):
         self._on_item(item)
@@ -279,6 +282,7 @@ class _Relay:
 
     def __init__(self, source, mapper, target, **config):
         self.track = VideoTrack(str(source))
+        self.damaged = frozenset()  # packets of play(), by index, sent as zeros
         video = self.track.open_session_video_dict()
         self.cfg = dataclasses.replace(_config(self.track, video), **config)
         self.length_size = hevc_nal_length_size(self.cfg.extradata)
@@ -307,16 +311,18 @@ class _Relay:
         self.errors.append(message)
         self.eos.set()
 
-    def play(self, epoch):
+    def play(self, epoch, fails=False, from_pts=0):
         self.eos.clear()
         fed = []
-        for index, info in enumerate(self.track.packets(from_pts=0)):
+        for index, info in enumerate(self.track.packets(from_pts=from_pts)):
             info.payload = _with_dynamic_metadata(info.payload, self.length_size, index)
+            if index in self.damaged:
+                info.payload = bytes(len(info.payload))
             fed.append(info.pts)
             self.pipeline.feed(self.track.media_packet(info, epoch))
         self.pipeline.feed(MediaPacket(payload=b"", flags=FLAG_EOS, epoch=epoch))
         assert self.eos.wait(60), "no EOS"
-        assert self.errors == []
+        assert bool(self.errors) == fails, self.errors
         return sorted(fed)
 
     def epoch_stream(self, epoch):
@@ -547,6 +553,142 @@ def test_without_a_target_or_a_mapper_nothing_is_mapped(tmp_path):
         assert {_tags(frame) for frame in frames} == {PQ_TAGS} and 62 in kinds
         if mapper is not None:
             assert mapper.spawned == []
+
+
+# -- damaged sources, through ffmpeg with a filter for the CPU in the GPU one's place
+
+
+class _CpuMapper(DisplayMapper):
+    """The real mapper process, without its Vulkan device and libplacebo."""
+
+    def base_command(self):
+        return [self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error"]
+
+
+@pytest.fixture(params=["cpu", "gpu"])
+def mapper(request):
+    """The stand-in and, where one works, the real mapper."""
+    return request.getfixturevalue("cpu_mapper" if request.param == "cpu" else "real_mapper")
+
+
+@pytest.fixture
+def cpu_mapper(monkeypatch):
+    ffmpeg = os.environ.get(display_mapping.FFMPEG_ENV) or shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("no ffmpeg ($RELAY_FFMPEG or PATH)")
+    monkeypatch.setattr(EpochMapping, "filter_graph", lambda self: "format=yuv420p10le")
+    return _CpuMapper(ffmpeg)
+
+
+_GOP = 12
+
+
+def _clip_with_gops(tmp_path, gops=3, open_gop=0):
+    path = tmp_path / "gops.mkv"
+    _write_source(path, frames=gops * _GOP, x265_params=(
+        f"keyint={_GOP}:min-keyint={_GOP}:scenecut=0:bframes=2:open-gop={open_gop}:log-level=none"))
+    return path
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_damaged_packet_of_a_mapped_epoch_is_counted_and_logged(tmp_path, mapper, caplog):
+    # ffmpeg skips it and says nothing: only its missing frame tells.
+    relay = _Relay(_clip_with_gops(tmp_path), mapper, DisplayTarget("sdr"),
+                   dolby_vision=None, hdr10plus=True)
+    relay.damaged = {_GOP + 6}
+    try:
+        with caplog.at_level("WARNING", logger="relay.pipeline"):
+            source_pts = relay.play(0)
+        frames, _ = relay.epoch_stream(0)
+        dropped = relay.pipeline.stats.packets_dropped
+        relay.pipeline.flush(1, source_pts[_GOP // 2])  # nothing new is lost after a seek
+        relay.damaged = frozenset()
+        relay.play(1)
+        after_seek, _ = relay.epoch_stream(1)
+    finally:
+        relay.close()
+    missing = set(source_pts) - {frame.pts for frame in frames}
+    assert missing <= set(source_pts[_GOP:2 * _GOP])
+    assert dropped == len(missing) > 0
+    assert [frame.pts for frame in after_seek] == source_pts[_GOP // 2:]
+    assert relay.pipeline.stats.packets_dropped == dropped
+    # Once for now, however many frames the damage cost.
+    assert len([record for record in caplog.records if "gave no frame" in record.message]) == 1
+
+
+# Bugs caught: 0, False positives: 0
+def test_pictures_a_seek_cannot_decode_are_not_counted_as_damage(tmp_path, cpu_mapper):
+    # In an open GOP, the pictures shown just before a keyframe need frames
+    # from before it. A decoder that starts at the keyframe skips them.
+    relay = _Relay(_clip_with_gops(tmp_path, open_gop=1), cpu_mapper, DisplayTarget("sdr"),
+                   dolby_vision=None, hdr10plus=True)
+    try:
+        source_pts = relay.play(0)
+        keyframe = next(info.pts for info in relay.track.packets(from_pts=source_pts[-1]))
+        relay.pipeline.flush(1, keyframe)
+        fed = relay.play(1, from_pts=source_pts[-1])
+        frames, _ = relay.epoch_stream(1)
+    finally:
+        relay.close()
+    assert fed[0] < keyframe  # there were such pictures
+    assert [frame.pts for frame in frames] == [pts for pts in fed if pts >= keyframe]
+    assert relay.pipeline.stats.packets_dropped == 0
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("ends", [True, False])
+def test_a_mapped_source_with_only_damaged_packets_fails_like_any_other(
+    tmp_path, mapper, monkeypatch, ends,
+):
+    # A short source is refused at its end, a long one after a run of packets.
+    source, packets = _clip_with_gops(tmp_path), 3 * _GOP
+    relay = _Relay(source, mapper, DisplayTarget("sdr"), dolby_vision=None, hdr10plus=True)
+    relay.damaged = frozenset(range(packets))
+    if not ends:
+        monkeypatch.setattr("relay_server.pipeline.MAX_REFUSED_PACKETS", packets)
+        monkeypatch.setattr(display_mapping, "_NO_FRAME_S", 0.5)
+        monkeypatch.setattr(display_mapping.MapperProcess, "finish",
+                            lambda self: pytest.fail("read to its end"))
+    try:
+        relay.play(0, fails=True)
+    finally:
+        relay.close()
+    assert len(relay.errors) == 1
+    assert "the source video cannot be decoded" in relay.errors[0] and "hevc" in relay.errors[0]
+    assert relay.pipeline.stats.packets_dropped == packets
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_seek_into_damage_only_ends_a_mapped_video_that_played_before(tmp_path, cpu_mapper):
+    # Such as one to a damaged end of the file: that is the end of the video,
+    # not of the session.
+    relay = _Relay(_clip_with_gops(tmp_path), cpu_mapper, DisplayTarget("sdr"),
+                   dolby_vision=None, hdr10plus=True)
+    try:
+        source_pts = relay.play(0)
+        relay.pipeline.flush(1, 0)
+        relay.damaged = frozenset(range(len(source_pts)))
+        relay.play(1)
+    finally:
+        relay.close()
+    assert relay.pipeline.stats.packets_dropped == len(source_pts)
+
+
+# Bugs caught: 0, False positives: 0
+def test_many_packets_ffmpeg_has_yet_to_decode_are_not_taken_for_damage(
+    tmp_path, cpu_mapper, monkeypatch,
+):
+    # It can hold thousands of small packets (a black intro) while it starts.
+    monkeypatch.setattr("relay_server.pipeline.MAX_REFUSED_PACKETS", 100)
+    relay = _Relay(_clip_with_gops(tmp_path, gops=20), cpu_mapper, DisplayTarget("sdr"),
+                   dolby_vision=None, hdr10plus=True)
+    try:
+        source_pts = relay.play(0)
+        frames, _ = relay.epoch_stream(0)
+    finally:
+        relay.close()
+    assert [frame.pts for frame in frames] == source_pts
+    assert relay.pipeline.stats.packets_dropped == 0
 
 
 # -- the real thing ------------------------------------------------------------------

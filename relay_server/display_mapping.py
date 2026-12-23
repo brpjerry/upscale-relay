@@ -59,7 +59,13 @@ _CONNECT_TIMEOUT_S = 20.0
 # End of stream: how long ffmpeg may go without a frame out. Time spent
 # handing frames on is not counted (a paused client holds them up at will).
 _FINISH_IDLE_S = 30.0
+# Too many packets in a row without a frame: how long ffmpeg may still take to
+# give one. It can hold thousands of small packets, all of them at its start.
+_NO_FRAME_S = 10.0
 _KILL_TIMEOUT_S = 5.0
+# ffmpeg's exit status when more than two thirds of its input would not decode
+# (its -max_error_rate). Input that gives no picture and no error is a success.
+_EXIT_DECODE_ERRORS = 69
 # Auxiliary items wait for the video frames written before them, except
 # when for _IDLE_S no packet went to ffmpeg and nothing came back: then it
 # waits for packets not yet written, and what is held goes on. Otherwise
@@ -339,6 +345,10 @@ class MapperProcess:
     by the reader through ``on_error``, or by whoever calls
     ``claim_failure`` first.
 
+    ffmpeg skips damaged packets and goes on. Each frame that is out tells
+    which packets before it gave none: ``on_lost`` gets their number and the
+    first one's PTS.
+
     ``prefilter`` (``container_fill``) runs ahead of the mapping.
     """
 
@@ -359,6 +369,11 @@ class MapperProcess:
         self._held: collections.deque = collections.deque()  # (after_pts, item)
         self._sent_pts: int | None = None  # highest video PTS written
         self._sent = 0  # packets written
+        # PTS of the packets written whose frame is still to come. Frames come
+        # in PTS order, so one that a later frame overtook never does.
+        self._due: set[int] = set()
+        self._keyframe_pts: int | None = None  # the epoch's first keyframe
+        self._unanswered = 0  # packets written since the last frame out
         self._dts_base: int | None = None
         self._last_pts: int | None = None  # last frame delivered (reader)
         # The reader's last frame out, and whether it is handing one on now;
@@ -372,6 +387,7 @@ class MapperProcess:
         self._stream = None
         self._reader: threading.Thread | None = None
         self.frames_out = 0
+        self.decoded_nothing = False  # finished without a single frame
         graph = mapping.filter_graph() if prefilter is None else f"{prefilter},{mapping.filter_graph()}"
         command = mapper.base_command() + [
             "-f", "nut", "-i", f"tcp://127.0.0.1:{self._in_listener.getsockname()[1]}",
@@ -399,10 +415,13 @@ class MapperProcess:
     # -- decode thread --------------------------------------------------------
 
     def start(self, on_frame: Callable[[av.VideoFrame], None],
-              on_item: Callable[[object], None], on_error: Callable[[str], None]) -> None:
-        """Begin the epoch. ``on_frame``/``on_item`` run on the reader thread,
-        ``on_error`` there too when the subprocess fails mid-epoch."""
+              on_item: Callable[[object], None], on_error: Callable[[str], None],
+              on_lost: Callable[[int, int], None] = lambda count, pts: None) -> None:
+        """Begin the epoch. ``on_frame``/``on_item``/``on_lost`` run on the
+        reader thread, ``on_error`` there too when the subprocess fails
+        mid-epoch."""
         self._on_frame, self._on_item, self._on_error = on_frame, on_item, on_error
+        self._on_lost = on_lost
         self._started = True
         # A seek that kills the mapper meanwhile closes these sockets: every
         # step fails as a MapperError, which the pipeline knows to expect.
@@ -437,6 +456,15 @@ class MapperProcess:
         packet.time_base = self._time_base
         packet.is_keyframe = keyframe
         packet.stream = self._stream
+        with self._lock:
+            self._unanswered += 1
+            if pts is not None:
+                if keyframe and self._keyframe_pts is None:
+                    self._keyframe_pts = pts
+                # Pictures shown before the keyframe that a seek landed on need
+                # frames from before it: a decoder skips them on purpose.
+                if self._keyframe_pts is not None and pts >= self._keyframe_pts:
+                    self._due.add(pts)
         try:
             self._writer.mux(packet)
         except Exception as error:
@@ -445,6 +473,27 @@ class MapperProcess:
         if pts is not None:
             with self._lock:
                 self._sent_pts = pts if self._sent_pts is None else max(self._sent_pts, pts)
+
+    def gives_frames(self, packets: int) -> bool:
+        """False when the last ``packets`` packets written gave no frame, and
+        ffmpeg gives none within _NO_FRAME_S either (decode thread). A frame
+        that a paused client holds up does not count as missing."""
+        began = time.monotonic()
+        while self._unanswered >= packets and not self._killed.is_set():
+            if (not self._delivering
+                    and time.monotonic() - max(began, self._progress_at) > _NO_FRAME_S):
+                return False
+            time.sleep(0.02)
+        return True
+
+    def write_off(self, before: int | None = None) -> None:
+        """Report the packets due before a PTS (None: all) as lost: from the
+        reader, or from the decode thread once it gave the epoch up."""
+        with self._lock:
+            lost = [pts for pts in self._due if before is None or pts < before]
+            self._due.difference_update(lost)
+        if lost:
+            self._on_lost(len(lost), min(lost))
 
     def hold(self, item) -> None:
         """Deliver ``item`` (an auxiliary packet) after the frames of the
@@ -564,24 +613,20 @@ class MapperProcess:
                         raise self._failure("ffmpeg produced no output")
                     self._idle()
             conn.settimeout(_IDLE_S)
-            container = av.open(_SocketReader(conn, self._idle), format="nut", buffer_size=_READ_CHUNK)
-            stream = container.streams.video[0]
-            scale = Fraction(stream.time_base.numerator, stream.time_base.denominator) / self._time_base
-            for frame in container.decode(stream):
-                if self._killed.is_set():
-                    return
-                if frame.pts is not None:
-                    pts = round(frame.pts * scale) - _TS_OFFSET
-                    # A packet without a PTS took its decode-clock tick.
-                    frame.pts = pts if pts > -_DTS_LEAD // 2 else None
-                frame.time_base = self._time_base
-                with self._handing_on():
-                    self._on_frame(frame)
-                    self.frames_out += 1
-                    if frame.pts is not None:
-                        self._release_through(frame.pts)
-            if not self._finishing and not self._killed.is_set():
+            try:
+                container = av.open(_SocketReader(conn, self._idle), format="nut", buffer_size=_READ_CHUNK)
+            except av.error.FFmpegError:
+                # A header at most: ffmpeg had no frame to write.
+                if not self._finishing or not self._mapped_what_it_decoded():
+                    raise
+            else:
+                self._deliver(container)
+            if self._killed.is_set():
+                return
+            if not self._finishing:
                 raise self._failure("ffmpeg stopped mid-stream")
+            self.decoded_nothing = self.frames_out == 0
+            self.write_off()
             with self._handing_on():
                 self._release_through(None)
         except Exception as error:
@@ -598,6 +643,37 @@ class MapperProcess:
                         owner.close()
                     except Exception:
                         pass
+
+    def _deliver(self, container) -> None:
+        """Hand on every frame of ffmpeg's output, until it ends or is killed."""
+        stream = container.streams.video[0]
+        scale = Fraction(stream.time_base.numerator, stream.time_base.denominator) / self._time_base
+        for frame in container.decode(stream):
+            if self._killed.is_set():
+                return
+            if frame.pts is not None:
+                pts = round(frame.pts * scale) - _TS_OFFSET
+                # A packet without a PTS took its decode-clock tick.
+                frame.pts = pts if pts > -_DTS_LEAD // 2 else None
+            frame.time_base = self._time_base
+            with self._lock:
+                self._unanswered = 0
+                self._due.discard(frame.pts)
+            if frame.pts is not None:
+                self.write_off(frame.pts)
+            with self._handing_on():
+                self._on_frame(frame)
+                self.frames_out += 1
+                if frame.pts is not None:
+                    self._release_through(frame.pts)
+
+    def _mapped_what_it_decoded(self) -> bool:
+        """ffmpeg ended by itself, and not over the mapping: if it wrote no
+        frame, it decoded none."""
+        try:
+            return self._proc.wait(_KILL_TIMEOUT_S) in (0, _EXIT_DECODE_ERRORS)
+        except subprocess.TimeoutExpired:
+            return False
 
     def _idle(self) -> bool:
         """ffmpeg sent nothing for _IDLE_S (reader thread): if no packet went

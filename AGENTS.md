@@ -79,8 +79,9 @@ managed runtime from `relay-server --install-nvidia-runtime`; Windows uses
 `.venv-cuda`). `http://<server>:8590/status` returns per-session pipeline fps,
 `stage_ms` (`decode`, `rgb`, `infer`, `fit`, `encode`), `active_stages`,
 `model_skipped_by_bounds`, `packets_dropped` (damaged source packets the
-decoder refused and the session skipped), and `pipeline.last_seek` — first stop
-for any performance or seek-latency question.
+decoder refused and the session skipped; on a display-mapped epoch, packets
+whose frame never came), and `pipeline.last_seek` — first stop for any
+performance or seek-latency question.
 
 Windows release binaries stay small and bootstrap pinned NVIDIA wheels into
 `%LOCALAPPDATA%` on first launch (`relay_server/runtime_bootstrap.py`). CI must
@@ -296,7 +297,10 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   tags, disables implicit Vulkan overlay layers (`VK_LOADER_LAYERS_DISABLE=~implicit~`),
   and caps muxed-aux `hold()` at 4096 items (`_HOLD_MAX`) with a 0.25 s idle
   flush (`_idle()`) that must also run in the reader's `accept()` wait while
-  ffmpeg probes its input (otherwise a full `hold()` deadlocks). Only DV
+  ffmpeg probes its input (otherwise a full `hold()` deadlocks). ffmpeg skips
+  damaged packets without telling, and may hold thousands of packets not yet
+  decoded: count a loss only when a later frame is out (`write_off`), never
+  from packets written minus frames. Only DV
   profile 5 is mapped for PQ targets (FFmpeg `libplacebo` lacks a target-peak
   option).
 - **Session release barrier & resume:** Never open a session while an earlier
