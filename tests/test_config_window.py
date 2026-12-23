@@ -99,6 +99,40 @@ def tray(app, settings, monkeypatch):
     tray.tray.hide()
 
 
+# Bugs caught: 0, False positives: 0
+def test_the_save_button_stays_on_a_small_screen(tray, settings):
+    settings.require_pairing = True
+    try:
+        tray.open_config()
+        window = tray.config_window
+        assert not window.server_tab.pairing_box.isHidden()  # the tallest it gets
+        assert window.minimumSizeHint().height() <= 640
+    finally:
+        settings.require_pairing = False
+
+
+# Bugs caught: 0, False positives: 0
+def test_turning_pairing_on_brings_the_code_button_into_view(tray, settings, app):
+    try:
+        tray.open_config()
+        window = tray.config_window
+        window.resize(980, 500)
+        tab = window.server_tab
+        tab.pairing_check.setChecked(True)
+        assert _save(window)
+        app.processEvents()
+        app.processEvents()
+        button = tab.pairing_box.code_button
+        assert tab.scroll.viewport().rect().contains(
+            button.mapTo(tab.scroll.viewport(), button.rect().center()))
+        # And whether the restart worked stays in view.
+        window.set_server_status("Could not start: the port is in use", "")
+        app.processEvents()
+        assert tab.status_label.visibleRegion().contains(tab.status_label.rect().center())
+    finally:
+        settings.require_pairing = False
+
+
 def _type(edit, text: str) -> None:
     edit.setText(text)
     edit.textEdited.emit(text)

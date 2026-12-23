@@ -51,15 +51,24 @@ class Pairing:
         self._code_path = directory / "pairing-code.json"
         self._devices_dir = directory / "paired-devices"
         self._wrong: tuple[str, int] = ("", 0)  # the open code's salt, wrong answers to it
+        self._shown_salt = ""  # of the last code from open_code() here
 
     # -- the code ---------------------------------------------------------------
 
     def open_code(self) -> str:
         """A new code, which replaces one still open."""
         code = f"{secrets.randbelow(10 ** CODE_DIGITS):0{CODE_DIGITS}d}"
-        _write_private(self._code_path, {
-            **_hashed(code), "expires_at": time.time() + CODE_LIFETIME_S})
+        record = _hashed(code)
+        _write_private(self._code_path, {**record, "expires_at": time.time() + CODE_LIFETIME_S})
+        self._shown_salt = record["salt"]
         return code
+
+    def code_is_open(self) -> bool:
+        """Whether the last code from here still pairs a device, and was not
+        replaced by one from another process."""
+        opened = _read(self._code_path)
+        return (opened is not None and opened["salt"] == self._shown_salt
+                and time.time() < opened["expires_at"])
 
     def pair(self, code: str, name: str) -> tuple[Device, str] | None:
         """The new device and its credential; None for a wrong or expired code."""

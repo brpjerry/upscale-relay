@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import sys
+import time
 import threading
 
 import pytest
@@ -20,8 +21,10 @@ pytest.importorskip("qasync")
 
 from PySide6.QtWidgets import QApplication
 
+from relay_client_core import RelayClient, ServerError
 from relay_server import autostart
 from relay_server.gui_settings import EP_CHOICES, ServerSettings, available_ep_choices
+from relay_server.pairing import Pairing
 from relay_server.tray import (
     RuntimeSetupDialog,
     ServerController,
@@ -78,6 +81,7 @@ def settings():
     s.library_dirs = []
     s.models_dir = "models"
     s.mdns = True
+    s.require_pairing = False
     s.file_logging = True
     return s
 
@@ -725,6 +729,116 @@ def test_controller_start_stop_binds_and_releases_port(app, settings, tmp_path):
         assert not controller.running
 
     asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("required", [False, True])
+def test_the_trays_own_server_requires_pairing_only_when_set(app, settings, tmp_path, required):
+    settings.models_dir = str(tmp_path)
+    settings.port = free_port_pair()
+    settings.mdns = False
+    settings.require_pairing = required
+    controller = ServerController(settings)
+
+    async def scenario():
+        await controller.start()
+        client = RelayClient("127.0.0.1", settings.port)
+        try:
+            if required:
+                with pytest.raises(ServerError, match="pairing_required"):
+                    await client.connect()
+            else:
+                await client.connect()
+        finally:
+            await client.teardown()
+            await controller.stop()
+
+    asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+def test_the_server_tab_shows_a_code_and_revokes_devices(app, settings):
+    tab = ServerTab(settings)
+    box = tab.pairing_box
+    try:
+        assert box.isHidden()
+        tab.pairing_check.setChecked(True)
+        assert box.isHidden()  # the running server does not take codes yet
+        tab.save()
+        assert not box.isHidden()
+        box.code_button.click()
+        code = "".join(filter(str.isdigit, box.code_label.text().partition("·")[0]))
+        assert not box.code_label.isHidden() and len(code) == 6
+        # The server of the unit is another process with the same files.
+        device, credential = Pairing().pair(code, "Tablet")
+        box.refresh()
+        assert box.code_label.isHidden()  # used up
+        assert box.device_list.count() == 1
+        assert "Tablet" in box.device_list.item(0).text() and device.id in box.device_list.item(0).text()
+        box.code_button.click()
+        assert not box.code_label.isHidden()
+        Pairing().open_code()  # relay-server --pair
+        box.refresh()
+        assert box.code_label.isHidden()  # replaced
+        assert not box.revoke_button.isEnabled()
+        box.device_list.item(0).setSelected(True)
+        box.revoke_button.click()
+        assert box.device_list.count() == 0 and not Pairing().allows(credential)
+        tab.pairing_check.setChecked(False)
+        assert box.isHidden()
+    finally:
+        tab.deleteLater()
+
+
+# Bugs caught: 0, False positives: 0
+def test_the_server_tab_notices_devices_paired_or_revoked_elsewhere(app, settings):
+    settings.require_pairing = True
+    tab = ServerTab(settings)
+    box = tab.pairing_box
+    box._timer.setInterval(20)
+
+    def wait_for(count: int) -> None:
+        deadline = time.monotonic() + 5
+        while box.device_list.count() != count:
+            assert time.monotonic() < deadline
+            app.processEvents()
+            time.sleep(0.01)
+    try:
+        tab.show()
+        device, _credential = Pairing().pair(Pairing().open_code(), "Tablet")
+        wait_for(1)
+        Pairing().revoke(device.id)
+        wait_for(0)
+        tab.hide()
+        assert not box._timer.isActive()
+    finally:
+        tab.deleteLater()
+
+
+# Bugs caught: 0, False positives: 0
+def test_the_server_tab_says_when_a_code_or_a_revoking_failed(app, settings, monkeypatch):
+    settings.require_pairing = True
+    Pairing().pair(Pairing().open_code(), "Tablet")
+    tab = ServerTab(settings)
+    box = tab.pairing_box
+
+    def fail(*_args):
+        raise PermissionError("read-only")
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(Pairing, "open_code", fail)
+            patched.setattr(Pairing, "revoke", fail)
+            box.code_button.click()
+            assert box.code_label.isHidden() and "could not be saved" in box.error_label.text()
+            box.device_list.item(0).setSelected(True)
+            box.revoke_button.click()
+            assert "still has access" in box.error_label.text() and box.device_list.count() == 1
+            box.refresh()
+            assert not box.error_label.isHidden()
+        box.revoke_button.click()
+        assert box.error_label.isHidden() and box.device_list.count() == 0
+    finally:
+        tab.deleteLater()
 
 
 def test_controller_start_raises_on_bad_library(app, settings, tmp_path):

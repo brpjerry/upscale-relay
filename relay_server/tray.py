@@ -6,9 +6,10 @@ Double-clicking the frozen ``upscale-relay-server-gui.exe`` (or running
 drops an icon in the notification area.
 The tray menu's "Configure…" (or a click on the icon) opens one tabbed window
 (``config_window.py``): Server (execution provider, control port, media library
-folders, models folder, mDNS, logging, sign-in start; :class:`ServerTab`),
+folders, models folder, mDNS, pairing, logging, sign-in start; :class:`ServerTab`),
 Presets (``presets_window.py``) and Auto (``auto_tab.py``). Its one Save and
-restart writes every tab's edits and restarts the server in place. The whole
+restart writes every tab's edits and restarts the server in place; only pairing
+codes and revoking a device act at once. The whole
 GUI uses the OLED palette (``desktop_client.theme.apply_oled_theme``).
 
 On Linux with the packaged systemd user unit installed, the tray controls that
@@ -26,9 +27,10 @@ import asyncio
 import logging
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths, Qt, Signal
+from PySide6.QtCore import QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
@@ -36,13 +38,17 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QMenu,
     QMessageBox,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QProgressBar,
     QSpinBox,
     QSystemTrayIcon,
@@ -71,6 +77,7 @@ from .logo import make_icon, paint_logo  # noqa: F401  (re-exported; tests impor
 from .config_window import ConfigWindow
 from .presets_window import TabSaveReport
 from .display_mapping import DisplayMapper
+from .pairing import CODE_LIFETIME_S, Pairing
 from .server import RelayServer
 from .server_id import load_or_create_server_id
 from .user_service import (
@@ -517,6 +524,7 @@ class ServerController:
                 mdns=s.mdns,
                 server_id=server_id,
                 display_mapper=self._display_mapper,
+                pairing=Pairing() if s.require_pairing else None,
             )
             server.event_callback = self.event_callback
             try:
@@ -581,6 +589,108 @@ def _folder_row(edit: QLineEdit, dialog: QWidget) -> QWidget:
     return row
 
 
+class _PairingBox(QWidget):
+    """The paired devices, and a code for the next one. Unlike the rest of the
+    tab this acts at once: the server reads the same files (``pairing.py``)."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._pairing = Pairing()
+        self.device_list = QListWidget()
+        self.device_list.setFixedHeight(72)
+        self.code_button = QPushButton("Show a pairing code")
+        self.revoke_button = QPushButton("Revoke selected")
+        self.code_label = _label()
+        self.code_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.code_button)
+        buttons.addWidget(self.revoke_button)
+        buttons.addSpacing(8)
+        buttons.addWidget(self.code_label, 1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.device_list)
+        layout.addLayout(buttons)
+        self.error_label = _label()
+        self.error_label.hide()
+        layout.addWidget(self.error_label)
+        self.code_button.clicked.connect(self._show_code)
+        self.revoke_button.clicked.connect(self._revoke)
+        self.device_list.itemSelectionChanged.connect(self._enable_revoke)
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self.refresh)
+        self.hide()
+
+    def set_active(self, active: bool) -> None:
+        if active == self.isHidden():
+            self.setVisible(active)
+            self.code_label.clear()
+            self._show_error("")
+        if active:
+            self.refresh()
+
+    def refresh(self) -> None:
+        """Show the devices as they are now, and drop a code that is used up."""
+        devices = [
+            (device.id, f"{device.name}  ·  paired {datetime.fromtimestamp(device.paired_at):%b %d, %Y}"
+                        f"  ·  {device.id}")
+            for device in self._pairing.devices()
+        ]
+        shown = [(item.data(Qt.UserRole), item.text()) for item in map(
+            self.device_list.item, range(self.device_list.count()))]
+        if devices != shown:
+            self.device_list.clear()
+            for device_id, text in devices:
+                item = QListWidgetItem(text, self.device_list)
+                item.setData(Qt.UserRole, device_id)
+        if self.code_label.text() and not self._pairing.code_is_open():
+            self.code_label.clear()
+        self.code_label.setVisible(bool(self.code_label.text()))
+        self._enable_revoke()
+
+    # Other processes change the devices too: the server that pairs one, and
+    # relay-server --revoke.
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        QTimer.singleShot(0, self.refresh)  # reads files: not inside a Qt virtual
+        self._timer.start()
+
+    def hideEvent(self, event) -> None:
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def _show_error(self, text: str) -> None:
+        self.error_label.setText(text)
+        self.error_label.setVisible(bool(text))
+
+    def _show_code(self) -> None:
+        try:
+            code = self._pairing.open_code()
+        except OSError as err:
+            log.warning("could not write the pairing code: %r", err)
+            self._show_error("A new code could not be saved. An earlier one may still work.")
+            return
+        self._show_error("")
+        self.code_label.setText(
+            f"Code {code[:3]} {code[3:]}  ·  for one device, within {CODE_LIFETIME_S // 60} minutes")
+        self.refresh()
+
+    def _revoke(self) -> None:
+        try:
+            for item in self.device_list.selectedItems():
+                self._pairing.revoke(item.data(Qt.UserRole))
+        except OSError as err:
+            log.warning("could not revoke a device: %r", err)
+            self._show_error("The device could not be revoked. It still has access.")
+            return
+        self._show_error("")
+        self.refresh()
+
+    def _enable_revoke(self) -> None:
+        self.revoke_button.setEnabled(bool(self.device_list.selectedItems()))
+
+
 class ServerTab(QWidget):
     """The Configure window's Server tab (a ``presets_window.WindowTab``).
 
@@ -620,6 +730,8 @@ class ServerTab(QWidget):
         self.port_spin.setToolTip("The media listener uses the next port (control + 1).")
         self.library_list = QListWidget()
         self.library_list.setMinimumHeight(90)
+        # Its size hint would fill the tab: it takes what the rest leaves over.
+        self.library_list.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.library_add_button = QPushButton("Add folder…")
         self.library_remove_button = QPushButton("Remove selected")
         self.library_add_button.clicked.connect(self._add_library_folder)
@@ -630,11 +742,23 @@ class ServerTab(QWidget):
         library_buttons.addStretch(1)
         self.models_edit = QLineEdit()
         self.mdns_check = FlatSwitch("Advertise on the LAN via mDNS/DNS-SD")
+        self.pairing_check = FlatSwitch("Only let in paired devices")
+        self.pairing_check.setToolTip(
+            "Each device pairs once, with a code. The connection stays unencrypted.")
+        self.pairing_box = _PairingBox()
         self.logging_check = FlatSwitch("Write a server log")
         self.logging_check.setToolTip(str(diagnostics_log_path()))
         self.autostart_check = FlatSwitch(autostart.sign_in_label())
 
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        # Not on the page that scrolls: a restart that failed must be seen.
+        header = QVBoxLayout()
+        header.setContentsMargins(4, 8, 4, 0)
+        header.setSpacing(10)
+        outer.addLayout(header)
+        page = QWidget()
+        layout = QVBoxLayout(page)
         layout.setContentsMargins(4, 8, 4, 0)
         layout.setSpacing(10)
 
@@ -643,9 +767,8 @@ class ServerTab(QWidget):
         status_row.addWidget(self.status_dot, 0, Qt.AlignVCenter)
         status_row.addWidget(self.status_label, 1)
         status_row.addWidget(self.busy_spinner, 0, Qt.AlignVCenter)
-        layout.addLayout(status_row)
-        layout.addWidget(self.address_label)
-        layout.addSpacing(8)
+        header.addLayout(status_row)
+        header.addWidget(self.address_label)
 
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
@@ -664,6 +787,8 @@ class ServerTab(QWidget):
         layout.addSpacing(8)
 
         layout.addWidget(self.mdns_check)
+        layout.addWidget(self.pairing_check)
+        layout.addWidget(self.pairing_box)
         layout.addWidget(self.logging_check)
         models_row = self.models_edit.parentWidget()
         if self._service:
@@ -689,11 +814,19 @@ class ServerTab(QWidget):
         self.library_list.model().rowsInserted.connect(self._edited)
         self.library_list.model().rowsRemoved.connect(self._edited)
         self.models_edit.textChanged.connect(self._edited)
-        for switch in (self.mdns_check, self.logging_check, self.autostart_check):
+        self.changed.connect(self._show_pairing_box)
+        for switch in (self.mdns_check, self.pairing_check, self.logging_check, self.autostart_check):
             switch.toggled.connect(self._edited)
 
+        # The window's own buttons stay in reach on a small screen.
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setWidget(page)
+        outer.addWidget(self.scroll, 1)
+
         # Kept on the instance: a wheel turn over the tab must not change a value.
-        self._wheel_guard = WheelGuard(self)
+        self._wheel_guard = WheelGuard(self, self.scroll.viewport())
         self.load()
 
     def set_server_status(self, status: str, address: str, busy: bool = False) -> None:
@@ -704,10 +837,23 @@ class ServerTab(QWidget):
             self.status_dot.set_state("warn")
         elif status == "Running":
             self.status_dot.set_state("good")
+            if self._service and not self._settings.error:
+                self._show_required_pairing(self._settings.require_pairing)
         elif status.startswith("Could not"):
             self.status_dot.set_state("bad")
         else:
             self.status_dot.set_state("text_faint")
+
+    def _show_required_pairing(self, required: bool) -> None:
+        """What the running service does, if server.env was edited by hand: the
+        form must not claim the opposite. Its other edits stay."""
+        if self._baseline["require_pairing"] == required:
+            return
+        self._baseline["require_pairing"] = required
+        if self.pairing_check.isChecked() == required:
+            self.changed.emit()
+        else:
+            self.pairing_check.setChecked(required)
 
     # -- WindowTab -------------------------------------------------------------
 
@@ -729,6 +875,7 @@ class ServerTab(QWidget):
             self.library_list.addItems(s.library_dirs)
             self.models_edit.setText(str(s.models_dir))
             self.mdns_check.setChecked(s.mdns)
+            self.pairing_check.setChecked(s.require_pairing)
             self.logging_check.setChecked(s.file_logging)
             self._autostart_loaded = autostart.is_enabled()
             self.autostart_check.setChecked(self._autostart_loaded)
@@ -776,8 +923,14 @@ class ServerTab(QWidget):
         self._baseline = self._values()
         if autostart.is_supported():
             self._baseline["autostart"] = self._autostart_loaded  # pending if it failed
+        hidden = self.pairing_box.isHidden()
         self.changed.emit()
+        if hidden and not self.pairing_box.isHidden():
+            QTimer.singleShot(0, self._reveal_pairing)  # once it has its place
         return report
+
+    def _reveal_pairing(self) -> None:
+        self.scroll.ensureWidgetVisible(self.pairing_box)
 
     def _save_settings(self, values: dict, report: TabSaveReport) -> bool:
         """Write the form's server settings; False (with why in ``report``) if not."""
@@ -791,6 +944,9 @@ class ServerTab(QWidget):
         s.port = values["port"]
         s.library_dirs = values["library_dirs"]
         s.mdns = values["mdns"]
+        # Never by accident: --require-pairing may have been added by hand meanwhile.
+        if not self._service or values["require_pairing"] != self._baseline["require_pairing"]:
+            s.require_pairing = values["require_pairing"]
         if not self._service:
             s.models_dir = values["models_dir"]
             s.file_logging = values["file_logging"]
@@ -804,6 +960,7 @@ class ServerTab(QWidget):
         self._loading = True
         try:
             self.models_edit.setText(str(s.models_dir))  # the unit's, maybe edited by hand
+            self.pairing_check.setChecked(s.require_pairing)
         finally:
             self._loading = False
         return True
@@ -824,12 +981,18 @@ class ServerTab(QWidget):
                 if self.library_list.item(index).text().strip()
             ],
             "mdns": self.mdns_check.isChecked(),
+            "require_pairing": self.pairing_check.isChecked(),
             "autostart": self.autostart_check.isChecked() if autostart.is_supported() else None,
         }
         if not self._service:
             values["models_dir"] = self.models_edit.text().strip()
             values["file_logging"] = self.logging_check.isChecked()
         return values
+
+    def _show_pairing_box(self) -> None:
+        # A server that does not require pairing yet takes no code.
+        self.pairing_box.set_active(
+            self.pairing_check.isChecked() and bool((self._baseline or {}).get("require_pairing")))
 
     def _edited(self, *_args) -> None:
         if not self._loading:

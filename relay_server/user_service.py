@@ -185,6 +185,7 @@ def _option_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ep", default="auto")
     parser.add_argument("--library", action="append")
     parser.add_argument("--no-mdns", action="store_true")
+    parser.add_argument("--require-pairing", action="store_true")
     return parser
 
 
@@ -206,6 +207,7 @@ class ServiceSettings:
         self.ep = "auto"
         self.library_dirs: list[str] = []
         self.mdns = True
+        self.require_pairing = False
         self.models_dir = default_models_dir()
         self._models_arg: str | None = None
         self._other: list[str] = []
@@ -231,6 +233,7 @@ class ServiceSettings:
         self.ep = options.ep
         self.library_dirs = options.library or []
         self.mdns = not options.no_mdns
+        self.require_pairing = options.require_pairing
         self._models_arg = options.models_dir
         self.models_dir = options.models_dir or default_models_dir()
         self._other = other
@@ -244,6 +247,8 @@ class ServiceSettings:
         args += [part for address in self.listen for part in ("--listen", address)]
         if not self.mdns:
             args.append("--no-mdns")
+        if self.require_pairing:
+            args.append("--require-pairing")
         if self._models_arg is not None:
             args += ["--models-dir", self._models_arg]
         return args + self._other

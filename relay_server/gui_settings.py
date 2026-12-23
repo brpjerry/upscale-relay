@@ -117,6 +117,14 @@ class ServerSettings:
         self._qs.setValue("server/mdns", bool(v))
 
     @property
+    def require_pairing(self) -> bool:
+        return self._qs.value("server/require_pairing", False, type=bool)
+
+    @require_pairing.setter
+    def require_pairing(self, v: bool) -> None:
+        self._qs.setValue("server/require_pairing", bool(v))
+
+    @property
     def file_logging(self) -> bool:
         return self._qs.value("server/file_logging", True, type=bool)
 
