@@ -146,9 +146,10 @@ relay-server --revoke 1a2b3c4d  # locks that device out, at once
 In the tray app, **Only let in paired devices** on the Server tab does the same.
 Once that is saved, the tab shows the paired devices and a button for a code.
 
-Run these commands as the user the server runs as. They work while the server runs, and
-need no restart. `/status` then needs a credential too, so a browser no longer
-shows it.
+Run these commands as the user the server runs as. They work while the server
+runs, and need no restart. If you changed the server's `XDG_STATE_HOME`, set it
+for them and for the tray app too. With pairing on, `/status` needs a credential
+as well, so a browser no longer shows it.
 
 Pairing does not encrypt anything. Someone who can listen on the network can read
 a device's credential and use it, so it is no replacement for a trusted network

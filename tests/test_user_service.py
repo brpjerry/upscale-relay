@@ -300,9 +300,18 @@ def test_requiring_pairing_is_an_option_of_the_unit(app, env_file):
         tab.pairing_check.setChecked(False)
         tab.save()
         assert parse_args_value(env_file.read_text()) == []
+        # Added by hand while the window is open: another change must not drop it.
+        env_file.write_text("RELAY_SERVER_ARGS=--require-pairing\n")
+        tab.port_spin.setValue(9000)
+        tab.save()
+        assert parse_args_value(env_file.read_text()) == ["--port", "9000", "--require-pairing"]
+        assert tab.pairing_check.isChecked() and not tab.pairing_box.isHidden()
+        assert not tab.has_changes()
+        tab.pairing_check.setChecked(False)
+        tab.save()
         tab.pairing_check.setChecked(True)
         tab.save()
-        assert parse_args_value(env_file.read_text()) == ["--require-pairing"]
+        assert parse_args_value(env_file.read_text()) == ["--port", "9000", "--require-pairing"]
     finally:
         tab.deleteLater()
 
