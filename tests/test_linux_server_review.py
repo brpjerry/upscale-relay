@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -127,6 +128,43 @@ def test_sigterm_stops_the_server_cleanly(tmp_path):
             server.communicate()
     assert server.returncode == 0, output
     assert "server stopped" in output
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux startup path")
+def test_server_start_removes_the_runtime_its_predecessor_was_using(tmp_path):
+    # The install command usually runs beside a live server, whose runtime it
+    # keeps; the server that replaces it cleans up.
+    from relay_server import runtime_bootstrap as runtime
+
+    for name in (runtime.RUNTIME_STACK_ID, "ort1.28.0-old"):
+        (tmp_path / "runtimes" / name).mkdir(parents=True)
+        (tmp_path / "runtimes" / name / ".runtime-ready.json").write_text(
+            json.dumps({"stack_id": name}), encoding="utf-8",
+        )
+    (tmp_path / "models").mkdir()
+    server = subprocess.Popen(
+        [sys.executable, "-m", "relay_server.server", "--models-dir", str(tmp_path / "models"),
+         "--port", str(free_port_pair()), "--no-mdns", "--no-display-mapping"],
+        cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        env=dict(os.environ, UPSCALE_RELAY_LOCK_DIR=str(tmp_path / "state"),
+                 UPSCALE_RELAY_RUNTIME_DIR=str(tmp_path / "runtimes")),
+    )
+    watchdog = threading.Timer(30, server.kill)
+    watchdog.start()
+    output = ""
+    try:
+        for line in server.stdout:
+            output += line
+            if "Removed the old NVIDIA runtime" in line:
+                break
+        else:
+            pytest.fail(output)
+    finally:
+        watchdog.cancel()
+        server.kill()
+        server.communicate()
+    assert [path.name for path in (tmp_path / "runtimes").iterdir()] == [runtime.RUNTIME_STACK_ID]
 
 
 # Bugs caught: 0, False positives: 0

@@ -969,12 +969,14 @@ def main() -> None:
     if sys.platform.startswith("linux"):
         _activate_linux_runtime()
     from .instance_lock import AlreadyRunningError, acquire_instance_lock
+    from .runtime_bootstrap import remove_old_runtimes_at_start
 
     try:
         instance_lock = acquire_instance_lock()
     except AlreadyRunningError as error:
         print(f"relay-server: {error}", file=sys.stderr)
         sys.exit(1)
+    remove_old_runtimes_at_start(log.info)
     try:
         asyncio.run(main_async(args))
     except KeyboardInterrupt:

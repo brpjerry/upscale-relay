@@ -20,12 +20,14 @@ those packages.
 
 from __future__ import annotations
 
+import functools
 import importlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
@@ -102,6 +104,8 @@ _REQUIRED_PROVIDERS = {
     "TensorrtExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider",
 }
 _dll_directory_handles: list[object] = []
+# Open ready markers of the runtimes this process activated (_hold_runtime).
+_held_markers: dict[Path, object] = {}
 
 
 def runtime_packages() -> tuple[str, ...]:
@@ -133,13 +137,18 @@ def _marker(path: Path) -> Path:
     return path / ".runtime-ready.json"
 
 
+def _marker_stack_id(path: Path) -> str | None:
+    try:
+        data = json.loads(_marker(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    stack_id = data.get("stack_id") if isinstance(data, dict) else None
+    return stack_id if isinstance(stack_id, str) else None
+
+
 def runtime_ready(path: Path | None = None) -> bool:
     target = runtime_dir() if path is None else path
-    try:
-        data = json.loads(_marker(target).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(data, dict) and data.get("stack_id") == RUNTIME_STACK_ID
+    return _marker_stack_id(target) == RUNTIME_STACK_ID
 
 
 def _native_dll_dirs(target: Path) -> list[Path]:
@@ -179,6 +188,7 @@ def activate_runtime(path: Path | None = None, *, require_ready: bool = True) ->
         return False
     if not target.is_dir():
         return False
+    _hold_runtime(target)
 
     target_text = str(target)
     if _LINUX:
@@ -205,6 +215,143 @@ def activate_runtime(path: Path | None = None, *, require_ready: bool = True) ->
                 _dll_directory_handles.append(os.add_dll_directory(str(path)))
     os.environ["UPSCALE_RELAY_ACTIVE_RUNTIME"] = target_text
     return True
+
+
+def _hold_runtime(target: Path) -> None:
+    """Mark the runtime as in use until this process ends, so that no other
+    process removes it (``remove_old_runtimes``): a server without a model
+    session yet has nothing in it open. Windows does not move a folder with an
+    open file in it; elsewhere a shared lock on that file says the same."""
+    if target in _held_markers:
+        return
+    try:
+        marker = open(_marker(target), "rb")
+    except OSError:
+        return  # a runtime under validation has no marker yet
+    if os.name != "nt":
+        import fcntl
+
+        try:
+            fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            marker.close()
+            return
+    _held_markers[target] = marker
+
+
+def _mapped_by_a_process(path: Path) -> bool:
+    """Linux: whether a process has a library from this folder loaded. Servers
+    released before ``_hold_runtime`` are recognized only by this."""
+    needle = os.fsencode(path.resolve()) + b"/"
+    for maps in Path("/proc").glob("[0-9]*/maps"):
+        try:
+            if needle in maps.read_bytes():
+                return True
+        except OSError:
+            continue  # it ended, or it is another user's
+    return False
+
+
+def _old_runtimes(base: Path) -> list[Path]:
+    """Finished runtimes of other stacks, and removals that were cut short.
+
+    A folder qualifies only if this program's ready marker is in it and names
+    that very folder, so nothing else in ``base`` is ever touched.
+    """
+    found = []
+    for path in sorted(base.iterdir()):
+        if path.is_symlink() or path.is_junction():
+            continue
+        stack_id = _marker_stack_id(path)
+        if stack_id and (
+            (path.name == stack_id and stack_id != RUNTIME_STACK_ID)
+            or path.name == f".{stack_id}.removing"
+        ):
+            found.append(path)
+    return found
+
+
+def _remove_runtime(path: Path) -> int | None:
+    """Delete an old runtime. Returns the bytes freed, or None if it is in use."""
+    marker = None
+    try:
+        if os.name != "nt":
+            import fcntl
+
+            marker = open(_marker(path), "rb")
+            try:
+                fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return None
+            if _mapped_by_a_process(path):
+                return None
+        if not path.name.startswith("."):
+            # Renamed first: a removal cut short never leaves half a runtime
+            # that still looks ready.
+            trash = path.with_name(f".{path.name}.removing")
+            try:
+                path.rename(trash)
+            except PermissionError:
+                if os.name == "nt":
+                    return None  # a file in it is open
+                raise
+            path = trash
+        size = sum(entry.lstat().st_size for entry in path.rglob("*") if not entry.is_dir())
+        # The marker goes last: it is what identifies the rest.
+        for entry in path.iterdir():
+            if entry == _marker(path):
+                continue
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+        shutil.rmtree(path)
+        return size
+    finally:
+        if marker is not None:
+            marker.close()
+
+
+def remove_old_runtimes(report: Callable[[str], None]) -> None:
+    """Delete the runtimes that the current one replaced (several GB each).
+
+    Call it only with the current runtime ready. A runtime in use stays until
+    the next call: at the next server start, or the next install command. Going
+    back to a release with another stack downloads its runtime again. A failure
+    is reported and changes nothing for the current runtime.
+    """
+    try:
+        old = _old_runtimes(runtime_base_dir())
+    except OSError as err:
+        report(f"Could not look for old NVIDIA runtimes: {err}")
+        return
+    for path in old:
+        try:
+            freed = _remove_runtime(path)
+        except OSError as err:
+            report(f"Could not remove the old NVIDIA runtime {path}: {err}")
+            continue
+        if freed is None:
+            report(f"Kept the old NVIDIA runtime {path}: a running program uses it")
+        else:
+            report(f"Removed the old NVIDIA runtime {path} ({freed / 1e9:.1f} GB freed)")
+
+
+def remove_old_runtimes_at_start(report: Callable[[str], None]) -> threading.Thread | None:
+    """At a server start: remove what the install had to keep, usually because
+    the server that this one replaces was still using it.
+
+    Does nothing unless this process runs on the current managed runtime. In a
+    thread, because deleting gigabytes must not hold up the listeners; an exit
+    cuts it short and the next start finishes it.
+    """
+    if runtime_dir() not in _held_markers:
+        return None
+    thread = threading.Thread(
+        target=remove_old_runtimes, args=(report,), daemon=True, name="old-runtimes",
+    )
+    thread.start()
+    return thread
 
 
 def _prepare_pip_resources() -> None:
@@ -476,10 +623,13 @@ def source_runtime_ready(ep: str = "auto") -> bool:
 
 
 def install_runtime() -> int:
-    """Install and verify the pinned stack, publishing it atomically."""
+    """Install and verify the pinned stack, publishing it atomically, and
+    remove the runtimes it replaces."""
     final = runtime_dir()
+    report = functools.partial(print, flush=True)
     if runtime_ready(final):
         print(f"NVIDIA runtime already installed: {final}", flush=True)
+        remove_old_runtimes(report)
         return 0
 
     absent = missing_system_libraries()
@@ -533,6 +683,7 @@ def install_runtime() -> int:
             return 1
 
     print(f"NVIDIA runtime is ready: {final}", flush=True)
+    remove_old_runtimes(report)
     return 0
 
 
