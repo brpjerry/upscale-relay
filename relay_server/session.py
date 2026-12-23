@@ -177,10 +177,10 @@ class Session:
                  default_resize_algorithm: str = DEFAULT_RESIZE_ALGORITHM,
                  lossless_hevc_profile: str = DEFAULT_LOSSLESS_HEVC_PROFILE,
                  seek_discard_max_s: float | None = None,
-                 reuse_held_frames: bool = False,
                  display_mapper: DisplayMapper | None = None,
                  resume_grace_s: float = 0.0,
-                 auto: AutoPreset | None = None):
+                 auto: AutoPreset | None = None,
+                 reuse_held_frames: bool = False):
         self.id = uuid.uuid4().hex[:12]
         # The control connection; None while the session is held for a resume
         # (PROTOCOL §1.2), when everything it would send is dropped.

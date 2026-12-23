@@ -175,13 +175,13 @@ class RelayServer:
                  lossless_hevc_profile: str = DEFAULT_LOSSLESS_HEVC_PROFILE,
                  mdns: bool = False,
                  seek_discard_max_s: float | None = None,
-                 reuse_held_frames: bool = False,
                  library_roots: Iterable[str | Path] | None = None,
                  server_id: str | None = None,
                  display_mapper: DisplayMapper | None = None,
                  resume_grace_s: float = SESSION_RESUME_GRACE_S,
                  listen: Iterable[str] = (),
-                 pairing: Pairing | None = None):
+                 pairing: Pairing | None = None,
+                 reuse_held_frames: bool = False):
         self.port = port
         # The devices let in; None: every device that can reach the server.
         self.pairing = pairing
