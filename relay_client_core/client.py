@@ -1418,6 +1418,8 @@ class RelayClient:
         self._downlink_thread.start()
         try:
             await asyncio.wait_for(asyncio.shield(self._downlink_ready), timeout=30)
+            if up_r is not None and (up_r.at_eof() or up_r.exception() is not None):
+                raise ConnectionError("the uplink was lost before the downlink was there")
         except BaseException:
             if not self._downlink_ready.done():
                 self._downlink_ready.cancel()
@@ -1426,8 +1428,6 @@ class RelayClient:
             self._abandon_downlink()
             raise
         if up_r is not None:
-            if up_r.at_eof() or up_r.exception() is not None:
-                raise ConnectionError("the uplink was lost before the downlink was there")
             self._uplink_watch = asyncio.create_task(self._watch_uplink(up_r, up_w))
 
     async def start_uplink(self, from_pts: int | None = None, discontinuity: bool = False,
