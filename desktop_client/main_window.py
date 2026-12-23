@@ -555,6 +555,9 @@ class MainWindow(DesktopFeatures, QMainWindow):
         settings_scroll.setWidgetResizable(True)
         settings_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         settings_scroll.setWidget(settings_page)
+        # Always as wide as the sheet shows, whatever a row asks for: in a wide
+        # font a long label is shortened, rather than every row's end cut off.
+        settings_page.setMinimumWidth(1)
         panel_layout = QVBoxLayout(self.playback_settings)
         panel_layout.setContentsMargins(1, 0, 0, 0)
         panel_layout.setSpacing(0)

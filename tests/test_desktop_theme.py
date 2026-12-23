@@ -10,12 +10,13 @@ pytest.importorskip("qasync")
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPalette, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QScrollArea, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QPushButton, QScrollArea, QWidget
 
 import desktop_client.main_window as main_window
 from desktop_client import theme
 from desktop_client.options import DesktopOptions
 from desktop_client.theme import Icons
+from desktop_client.widgets import FlatSwitch
 from test_server_library_gui import FakePlayer
 
 SCOPE = "test-desktop-theme"
@@ -132,7 +133,14 @@ def test_nothing_in_the_settings_sheet_is_cut_off_at_its_right_edge(window):
     window.playback_settings.show()
     QApplication.instance().processEvents()
     scroll = window.playback_settings.findChild(QScrollArea)
-    assert scroll.widget().width() <= scroll.viewport().width()
+    page = scroll.widget()
+    # Where every row's control ends, whatever the font: labels may be shortened.
+    controls = [c for kind in (FlatSwitch, QComboBox, QLineEdit, QPushButton)
+                for c in page.findChildren(kind) if c.isVisible()]
+    assert controls
+    width = scroll.viewport().width()
+    assert page.width() <= width
+    assert max(c.mapTo(page, QPoint(c.width(), 0)).x() for c in controls) <= width
     # A dropdown too narrow for its longest entry still lists it in full.
     combo = window.mpv_controls["video-sync"]
     combo.showPopup()
