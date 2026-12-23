@@ -62,6 +62,7 @@ def test_delayed_reply_stays_in_its_worker_generation(monkeypatch):
     worker.model_path = "unused"
     worker.ep = "cpu"
     worker._shm_in = worker._shm_out = SimpleNamespace(name="unused")
+    worker._cancelled = threading.Event()
     monkeypatch.setattr(infer_worker.subprocess, "Popen", lambda *a, **kw: SimpleNamespace(stdout=Pipe()))
     worker._start_worker()
     old_queue = worker._reply_q
@@ -362,6 +363,76 @@ def test_subprocess_upscaler_cancel_leases_unblocks_waiting_caller(tmp_path, mon
         if rel_b:
             rel_b()
         worker.close()
+
+
+# Answers a frame only once the file named by its last argument exists, after
+# creating "<file>.busy" to say that it has one.
+_HELD_WORKER = r'''
+import pathlib, struct, sys, time
+from upscale_cli.infer_worker import attach_shared_memory
+
+shm_in = attach_shared_memory(sys.argv[1])
+shm_out = attach_shared_memory(sys.argv[2])
+answer = pathlib.Path(sys.argv[3])
+print("READY 2 CPUExecutionProvider", flush=True)
+while True:
+    h, w = struct.unpack("<II", sys.stdin.buffer.read(8))
+    if not h:
+        break
+    pathlib.Path(f"{answer}.busy").touch()
+    while not answer.exists():
+        time.sleep(0.01)
+    nbytes = (h * 2) * (w * 2) * 3
+    shm_out.buf[:nbytes] = bytes([shm_in.buf[0]]) * nbytes
+    sys.stdout.buffer.write(struct.pack("<II", h * 2, w * 2))
+    sys.stdout.buffer.flush()
+shm_in.close()
+shm_out.close()
+'''
+
+
+# Bugs caught: 0, False positives: 0
+def test_close_lets_a_healthy_worker_finish_its_frame_and_stop_cleanly(tmp_path, monkeypatch):
+    # Only a worker that stays silent is killed: one that answers after the
+    # close was asked for keeps its frame, gets no other, and exits by itself.
+    import time
+    import numpy as np
+
+    answer, busy = tmp_path / "answer", tmp_path / "answer.busy"
+
+    def command(_model, _ep, _tile, shm_in, shm_out):
+        return [sys.executable, "-c", _HELD_WORKER, shm_in, shm_out, str(answer)]
+
+    monkeypatch.setattr(infer_worker, "build_worker_command", command)
+    # The grace is not what is measured here; a loaded machine may be slow.
+    monkeypatch.setattr(infer_worker.SubprocessUpscaler, "CLOSE_GRACE", 30.0)
+    worker = infer_worker.SubprocessUpscaler(str(tmp_path / "model2x.onnx"), ep="cpu")
+    proc = worker._proc
+    frame = np.full((4, 4, 3), 7, dtype=np.uint8)
+    frames, errors = [], []
+    caller = threading.Thread(target=lambda: _capture_error(
+        lambda: frames.append(worker.infer_array(frame)), errors))
+    try:
+        caller.start()
+        deadline = time.monotonic() + 30
+        while not busy.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert busy.exists()
+
+        worker.cancel_leases()
+        caller.join(timeout=0.5)
+        assert caller.is_alive()  # still waiting for the frame under way
+        answer.touch()
+        caller.join(timeout=30)
+        assert not caller.is_alive() and not errors
+        assert frames[0].shape == (8, 8, 3) and int(frames[0].min()) == 7
+
+        with pytest.raises(RuntimeError, match="closed"):
+            worker.infer_array(frame)
+    finally:
+        answer.touch()
+        worker.close()
+    assert proc.returncode == 0
 
 
 def _capture_error(fn, out: list):
