@@ -11,6 +11,7 @@ import dataclasses
 import io
 import os
 import shutil
+import sys
 import threading
 import time
 from collections import defaultdict
@@ -614,6 +615,27 @@ def test_a_damaged_packet_of_a_mapped_epoch_is_counted_and_logged(tmp_path, mapp
     assert relay.pipeline.stats.packets_dropped == dropped
     # Once for now, however many frames the damage cost.
     assert len([record for record in caplog.records if "gave no frame" in record.message]) == 1
+
+
+# Bugs caught: 0, False positives: 0
+def test_frames_a_failing_mapper_loses_at_the_end_are_not_counted_as_damage(
+    tmp_path, cpu_mapper, monkeypatch, caplog,
+):
+    fails = "import subprocess, sys; subprocess.run(sys.argv[1:]); sys.exit(1)"
+    command = [sys.executable, "-c", fails, *cpu_mapper.base_command()]
+    monkeypatch.setattr(cpu_mapper, "base_command", lambda: command)
+    relay = _Relay(_clip_with_gops(tmp_path), cpu_mapper, DisplayTarget("sdr"),
+                   dolby_vision=None, hdr10plus=True)
+    relay.damaged = frozenset(range(2 * _GOP, 3 * _GOP))  # stands for frames it had to map
+    try:
+        with caplog.at_level("WARNING"):
+            source_pts = relay.play(0)
+        frames, _ = relay.epoch_stream(0)
+    finally:
+        relay.close()
+    assert 0 < len(frames) < len(source_pts)
+    assert relay.pipeline.stats.packets_dropped == 0
+    assert [record for record in caplog.records if "failed while finishing" in record.message]
 
 
 # Bugs caught: 0, False positives: 0

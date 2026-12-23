@@ -1467,7 +1467,6 @@ class Pipeline:
                         pkt.payload, pkt.pts if pkt.pts != NO_TS else None, pkt.keyframe,
                     )
                     if not proc.gives_frames(MAX_REFUSED_PACKETS):
-                        self._release_mapper()
                         proc.write_off()
                         raise SourceDecodeError(
                             f"the source video cannot be decoded: {MAX_REFUSED_PACKETS} "

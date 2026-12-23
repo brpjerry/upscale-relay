@@ -299,8 +299,8 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   flush (`_idle()`) that must also run in the reader's `accept()` wait while
   ffmpeg probes its input (otherwise a full `hold()` deadlocks). ffmpeg skips
   damaged packets without telling, and may hold thousands of packets not yet
-  decoded: count a loss only when a later frame is out (`write_off`), never
-  from packets written minus frames. Only DV
+  decoded: count a loss only once a later frame is out or the epoch is over
+  (`write_off`), never from packets written minus frames. Only DV
   profile 5 is mapped for PQ targets (FFmpeg `libplacebo` lacks a target-peak
   option).
 - **Session release barrier & resume:** Never open a session while an earlier

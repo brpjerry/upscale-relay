@@ -419,7 +419,7 @@ class MapperProcess:
               on_lost: Callable[[int, int], None] = lambda count, pts: None) -> None:
         """Begin the epoch. ``on_frame``/``on_item``/``on_lost`` run on the
         reader thread, ``on_error`` there too when the subprocess fails
-        mid-epoch."""
+        mid-epoch. ``on_lost`` also runs for whoever calls ``write_off``."""
         self._on_frame, self._on_item, self._on_error = on_frame, on_item, on_error
         self._on_lost = on_lost
         self._started = True
@@ -616,17 +616,24 @@ class MapperProcess:
             try:
                 container = av.open(_SocketReader(conn, self._idle), format="nut", buffer_size=_READ_CHUNK)
             except av.error.FFmpegError:
-                # A header at most: ffmpeg had no frame to write.
-                if not self._finishing or not self._mapped_what_it_decoded():
+                if not self._finishing:
                     raise
+                # A header at most: ffmpeg had no frame to write.
             else:
                 self._deliver(container)
             if self._killed.is_set():
                 return
             if not self._finishing:
                 raise self._failure("ffmpeg stopped mid-stream")
-            self.decoded_nothing = self.frames_out == 0
-            self.write_off()
+            if self._mapped_what_it_decoded():
+                self.decoded_nothing = self.frames_out == 0
+                self.write_off()
+            elif self._killed.is_set():
+                return
+            elif self.frames_out:  # the source is not to blame for the rest
+                log.warning("%s", self._failure("ffmpeg failed while finishing"))
+            else:
+                raise self._failure("ffmpeg gave no frame")
             with self._handing_on():
                 self._release_through(None)
         except Exception as error:
