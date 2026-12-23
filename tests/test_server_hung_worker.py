@@ -182,7 +182,8 @@ def test_a_session_closes_while_its_worker_still_starts(tmp_path, monkeypatch):
 
 
 # Bugs caught: 0, False positives: 0
-def test_an_engine_cut_off_by_the_kill_is_not_kept(tmp_path, monkeypatch):
+@pytest.mark.parametrize("slow_exit", [False, True])
+def test_an_engine_cut_off_by_the_kill_is_not_kept(tmp_path, monkeypatch, slow_exit):
     # TensorRT's provider fails on an incomplete cache file at every later
     # start instead of building the engine again.
     workers = Workers(tmp_path, monkeypatch, ["never-ready"])
@@ -200,6 +201,15 @@ def test_an_engine_cut_off_by_the_kill_is_not_kept(tmp_path, monkeypatch):
             opening = asyncio.create_task(client.open_session(workers.config))
             await workers.reached()
             (cache / "this.engine").write_bytes(b"the first half")
+            if slow_exit:  # the first wait for it runs out, the second does not
+                worker, wait = workers.started[0], workers.started[0].wait
+
+                def timed_out(timeout=None):
+                    monkeypatch.setattr(worker, "wait", wait)
+                    wait()
+                    raise subprocess.TimeoutExpired("worker", timeout)
+
+                monkeypatch.setattr(worker, "wait", timed_out)
             opening.cancel()
             await asyncio.gather(opening, return_exceptions=True)
             await client.teardown()
