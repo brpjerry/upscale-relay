@@ -129,7 +129,7 @@ TensorRT, CUDA, and CPU providers before marking that versioned runtime ready;
 an interrupted or failed installation is retried on the next launch. The GUI
 shows setup progress, while the console build prints it. Its configuration pane sets the
 execution provider, control port, media library folder, models folder,
-file logging, and whether the tray app starts automatically at Windows sign-in
+reuse of held frames, file logging, and whether the tray app starts automatically at Windows sign-in
 (an `HKCU` Run-key entry, GUI build only), then restarts the listeners in
 place. GUI logging defaults on and
 writes `upscale-relay-server.log` to the user's Documents folder. While a

@@ -300,10 +300,11 @@ def test_an_open_window_shows_what_the_restarted_unit_requires(app, env_file, mo
         await _start(tray)
         TrayApp.open_config(tray)
         tab = tray.config_window.server_tab
-        for line, required in (("--require-pairing", True), ("", False)):
+        for line, required in (("--require-pairing --reuse-held-frames", True), ("", False)):
             env_file.write_text(f"RELAY_SERVER_ARGS={line}\n")  # edited by hand
             await tray.restart()
             assert tab.pairing_check.isChecked() is required
+            assert tab.held_frames_check.isChecked() is required
             assert tab.pairing_box.isHidden() is not required and not tab.has_changes()
         # An edit that is not saved yet neither prevents that nor gets lost.
         port = tab.port_spin.value()
@@ -386,12 +387,19 @@ def test_reusing_held_frames_is_an_option_of_the_unit(app, env_file):
         assert tab.held_frames_check.isChecked()
         tab.port_spin.setValue(9000)
         tab.save()
-        assert parse_args_value(env_file.read_text()) == [
-            "--port", "9000", "--reuse-held-frames", "--seek-discard-max-s", "2"]
-        tab.held_frames_check.setChecked(False)
-        assert tab.has_changes()
+        others = ["--seek-discard-max-s", "2"]
+        assert parse_args_value(env_file.read_text()) == ["--port", "9000", "--reuse-held-frames", *others]
+        for on, flag in ((False, []), (True, ["--reuse-held-frames"])):
+            tab.held_frames_check.setChecked(on)
+            assert tab.has_changes()
+            tab.save()
+            assert parse_args_value(env_file.read_text()) == ["--port", "9000", *flag, *others]
+        # Removed by hand while the window is open: another change must not bring it back.
+        env_file.write_text("RELAY_SERVER_ARGS=--port 9000\n")
+        tab.port_spin.setValue(9100)
         tab.save()
-        assert parse_args_value(env_file.read_text()) == ["--port", "9000", "--seek-discard-max-s", "2"]
+        assert parse_args_value(env_file.read_text()) == ["--port", "9100"]
+        assert not tab.held_frames_check.isChecked() and not tab.has_changes()
     finally:
         tab.deleteLater()
 

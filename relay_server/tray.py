@@ -6,7 +6,8 @@ Double-clicking the frozen ``upscale-relay-server-gui.exe`` (or running
 drops an icon in the notification area.
 The tray menu's "Configure…" (or a click on the icon) opens one tabbed window
 (``config_window.py``): Server (execution provider, control port, media library
-folders, models folder, mDNS, pairing, logging, sign-in start; :class:`ServerTab`),
+folders, models folder, reuse of held frames, mDNS, pairing, logging, sign-in
+start; :class:`ServerTab`),
 Presets (``presets_window.py``) and Auto (``auto_tab.py``). Its one Save and
 restart writes every tab's edits and restarts the server in place; only pairing
 codes and revoking a device act at once. The whole
@@ -856,22 +857,24 @@ class ServerTab(QWidget):
         elif status == "Running":
             self.status_dot.set_state("good")
             if self._service and not self._settings.error:
-                self._show_required_pairing(self._settings.require_pairing)
+                self._show_unit_option("require_pairing", self.pairing_check)
+                self._show_unit_option("reuse_held_frames", self.held_frames_check)
         elif status.startswith("Could not"):
             self.status_dot.set_state("bad")
         else:
             self.status_dot.set_state("text_faint")
 
-    def _show_required_pairing(self, required: bool) -> None:
+    def _show_unit_option(self, key: str, switch: FlatSwitch) -> None:
         """What the running service does, if server.env was edited by hand: the
         form must not claim the opposite. Its other edits stay."""
-        if self._baseline["require_pairing"] == required:
+        on = getattr(self._settings, key)
+        if self._baseline[key] == on:
             return
-        self._baseline["require_pairing"] = required
-        if self.pairing_check.isChecked() == required:
+        self._baseline[key] = on
+        if switch.isChecked() == on:
             self.changed.emit()
         else:
-            self.pairing_check.setChecked(required)
+            switch.setChecked(on)
 
     # -- WindowTab -------------------------------------------------------------
 
@@ -962,11 +965,11 @@ class ServerTab(QWidget):
         s.ep = values["ep"]
         s.port = values["port"]
         s.library_dirs = values["library_dirs"]
-        s.reuse_held_frames = values["reuse_held_frames"]
         s.mdns = values["mdns"]
-        # Never by accident: --require-pairing may have been added by hand meanwhile.
-        if not self._service or values["require_pairing"] != self._baseline["require_pairing"]:
-            s.require_pairing = values["require_pairing"]
+        # Never by accident: the option may have been added by hand meanwhile.
+        for key in ("require_pairing", "reuse_held_frames"):
+            if not self._service or values[key] != self._baseline[key]:
+                setattr(s, key, values[key])
         if not self._service:
             s.models_dir = values["models_dir"]
             s.file_logging = values["file_logging"]
@@ -985,6 +988,7 @@ class ServerTab(QWidget):
         try:
             self.models_edit.setText(str(s.models_dir))  # the unit's, maybe edited by hand
             self.pairing_check.setChecked(s.require_pairing)
+            self.held_frames_check.setChecked(s.reuse_held_frames)
         finally:
             self._loading = False
         return True

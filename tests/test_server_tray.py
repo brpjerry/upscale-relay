@@ -771,6 +771,7 @@ def test_the_held_frames_switch_reaches_the_trays_own_server(app, settings, tmp_
         finally:
             await controller.stop()
 
+    settings._qs.remove("server/reuse_held_frames")  # never saved: off
     tab = ServerTab(settings)
     try:
         assert not tab.held_frames_check.isChecked()

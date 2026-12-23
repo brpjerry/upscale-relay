@@ -198,8 +198,8 @@ the tray controls that service:
   restart or a crash that happened elsewhere.
 - The Server tab edits `RELAY_SERVER_ARGS` in
   `~/.config/upscale-relay/server.env` (execution provider, port, library
-  folders, mDNS, pairing), keeps every other option there, and restarts the
-  unit. The models folder is the unit's and is only shown.
+  folders, reuse of held frames, mDNS, pairing), keeps every other option there,
+  and restarts the unit. The models folder is the unit's and is only shown.
 - The server logs to the journal (`journalctl --user -u upscale-relay-server`).
   The notifications for connecting clients and playback come only from a server
   the tray runs itself.
