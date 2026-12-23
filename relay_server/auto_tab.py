@@ -151,8 +151,7 @@ class AutoTab(QWidget):
 
     def reload(self, models_dir: str) -> None:
         self.models_dir = models_dir
-        self._model_names = self._scan_models()
-        status = auto_status(models_dir, self._disk_available())
+        status = auto_status(models_dir, self._scan())
         self._invalid_file = status.state == "invalid"
         self.ranges = list(status.config.ranges) if status.config else []
         self._baseline = tuple(self.ranges)
@@ -169,10 +168,10 @@ class AutoTab(QWidget):
             return report
         config = self.config()
         # The Presets tab saved first: the folder now holds what the save leaves.
-        self._model_names = self._scan_models()
+        available = self._scan()
         try:
             check_auto_config(config)
-            errors = missing_model_messages(config, self._disk_available(), self.models_dir)
+            errors = missing_model_messages(config, available, self.models_dir)
         except AutoConfigError as err:
             errors = [str(err)]
         if not errors:
@@ -222,14 +221,12 @@ class AutoTab(QWidget):
             return []
         return missing_model_messages(config, self.choices(), self.models_dir)
 
-    def _scan_models(self) -> list[str]:
-        # The server reserves "Auto" and "passthrough" (offered separately).
-        models, _presets = PresetStore(self.models_dir).available()
-        return sorted(models.difference(RESERVED_NAMES), key=str.casefold)
-
-    def _disk_available(self) -> set[str]:
-        """Names the server would find in the folder now (``discover_models``)."""
+    def _scan(self) -> set[str]:
+        """Names the server would find in the folder now (``discover_models``);
+        refreshes the models the dropdowns offer."""
         models, presets = PresetStore(self.models_dir).available()
+        # The server reserves "Auto" and "passthrough" (offered separately).
+        self._model_names = sorted(models.difference(RESERVED_NAMES), key=str.casefold)
         return models | presets
 
     def _next_bound(self) -> int | None:

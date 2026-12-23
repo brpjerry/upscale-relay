@@ -382,8 +382,9 @@ class PresetStore:
     def model_error(self, name: str) -> str | None:
         """What is wrong with the sidecar that makes the server skip the
         single model ``name``; ``None`` if it is usable or not there."""
-        path = self.models_dir / f"{name}.onnx"
-        if not path.is_file():
+        # Looked up, not joined: auto.json may name anything, a path too.
+        path = next((path for path in self.models_dir.glob("*.onnx") if path.stem == name), None)
+        if path is None:
             return None
         try:
             read_model_scale(path)

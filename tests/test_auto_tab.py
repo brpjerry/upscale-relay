@@ -387,6 +387,22 @@ def test_a_model_with_a_wrong_settings_file_is_neither_offered_nor_saved(tray, m
 
 
 # Bugs caught: 0, False positives: 0
+def test_a_preset_the_server_accepts_is_offered_whatever_its_file_name(tray, models):
+    # The Presets tab would not create this name, but the server runs the file.
+    _write(models / ".Mine.multi.json", {"stages": [{"model": UP2}]})
+    _write(models / "auto.json", {"ranges": [
+        {"max_height": 479, "model": ".Mine"},
+        {"max_height": None, "model": "passthrough"},
+    ]})
+    tab = _auto_tab(tray)
+    assert _rows(tab) == [(479, ".Mine"), (None, "Passthrough")] and tab.note_label.isHidden()
+    tab.rows[0].spin.setValue(720)
+    assert _save(tray)
+    assert _read(models / "auto.json")["ranges"][0] == {"max_height": 720, "model": ".Mine"}
+    assert tab.note_label.isHidden()
+
+
+# Bugs caught: 0, False positives: 0
 def test_presets_and_models_the_server_rejects_are_not_offered(tray, models):
     # chroma needs a 1x model: the server refuses this preset at startup.
     _write(models / "Chroma2x.multi.json", {"stages": [{"model": UP2, "channels": "chroma"}]})

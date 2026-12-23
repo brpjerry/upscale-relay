@@ -170,6 +170,18 @@ def test_preset_bounds_still_apply_and_flag_only_bounds_emptying(models):
 
 
 # Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("name", ["elsewhere/Wrong", "x" * 300])
+def test_a_range_that_names_no_model_of_the_folder_is_only_missing(models, name):
+    elsewhere = models / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "Wrong.onnx").touch()
+    (elsewhere / "Wrong.json").write_text("{broken", encoding="utf-8")
+    table = AutoConfig((AutoRange(None, name),))
+    [message] = validate_auto_config(table, set(_paths(models)), models)
+    assert message.endswith(f"which was not found in {models}")
+
+
+# Bugs caught: 0, False positives: 0
 def test_missing_models_name_range_and_model_and_file_states(models):
     available = set(_paths(models))
     table = AutoConfig((
