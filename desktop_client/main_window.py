@@ -2394,7 +2394,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
                         client.base_url, code, f"{platform.node() or 'Desktop'} (desktop player)")
                 finally:
                     self.connect_btn.setEnabled(True)
-                self._show_pairing(False)
+                if self.host_edit.text() == address:
+                    self._show_pairing(False)
                 try:
                     self.credentials.set(host, port, client.credential)
                 except OSError as err:
@@ -2406,6 +2407,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
             raise
         except PairingError as err:
             await client.close()
+            if self.host_edit.text() != address:
+                return
             self.pair_code_edit.selectAll()
             self.pair_code_edit.setFocus()
             self.statusBar().showMessage(str(err), 10_000)
@@ -2419,6 +2422,9 @@ class MainWindow(DesktopFeatures, QMainWindow):
                     self._ask_to_pair()
                 return
             self._error("Connection failed", f"Could not reach {host}:{port}\n{err}")
+            return
+        if self.host_edit.text() != address:
+            await client.close()  # another server was entered meanwhile
             return
         await self._adopt_connected_client(client, caps)
         if not saved:

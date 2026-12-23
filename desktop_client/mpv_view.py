@@ -1730,8 +1730,6 @@ class MpvPlayerView(QOpenGLWidget):
         def attach() -> None:
             error: Exception | None = None
             try:
-                if generation != self._load_generation:
-                    return
                 # Add the original once, after the live stream has established
                 # its absolute PTS. mpv exposes all of that demuxer's audio and
                 # subtitle tracks; adding it twice needlessly opens/parses the
@@ -1746,6 +1744,10 @@ class MpvPlayerView(QOpenGLWidget):
                 # The header is for this file only, and mpv has one setting
                 # for all: what a script or a key binding opens must not get it.
                 with self._http_headers_lock:
+                    # Asked here: the file of an epoch before may have held
+                    # the lock for long.
+                    if generation != self._load_generation:
+                        return
                     before = self.mpv["http-header-fields"]
                     self.mpv["http-header-fields"] = [*before, *headers]
                     try:

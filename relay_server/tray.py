@@ -1034,6 +1034,7 @@ class TrayApp:
         self._action_failed = False
         self._failure_notified = False
         self._steady_polls = 0
+        self._invocation = ""  # of the service, when it was last looked at
         self.config_window: ConfigWindow | None = None
         # As setup_diagnostics() applied it at launch; a save that changes it
         # reconfigures the log file.
@@ -1190,7 +1191,9 @@ class TrayApp:
         else:
             status = "Stopped"
         self._action_failed = False
-        if status != self._status or self._busy:
+        # A restart between two looks leaves the status as it was.
+        restarted, self._invocation = state.invocation != self._invocation, state.invocation
+        if status != self._status or self._busy or restarted:
             self.settings.load()  # server.env may have changed with the restart
             self._set_status(status)
 

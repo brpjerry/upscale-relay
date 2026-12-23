@@ -1,6 +1,7 @@
 """The player asks for a pairing code where the address is entered (PROTOCOL §7.1)."""
 import asyncio
 import os
+import threading
 
 import pytest
 
@@ -13,6 +14,7 @@ import av
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
+import desktop_client.main_window as main_window_module
 import relay_server.server as server_module
 import relay_server.session as session_module
 from desktop_client.main_window import MainWindow
@@ -20,6 +22,7 @@ from desktop_client.options import DesktopOptions
 from ports import free_port_pair
 from qt_helpers import playback_loop, run_slot
 from relay_client_core import CredentialStore
+from relay_client_core.pairing import pair
 from relay_server.pairing import Pairing
 from relay_server.server import RelayServer
 
@@ -158,6 +161,31 @@ def test_a_late_refusal_does_not_ask_beside_another_address(player):
 
 
 # Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("answer", ["paired", "wrong code"])
+def test_a_late_answer_does_not_connect_or_ask_beside_another_address(player, monkeypatch, answer):
+    async def scenario(window, server, pairing, errors):
+        await run_slot(window.on_connect)
+        window.pair_code_edit.setText(pairing.open_code() if answer == "paired" else "12")
+
+        async def answered_late(*args):
+            try:
+                return await pair(*args)
+            finally:
+                window.host_edit.setText("192.0.2.1:8590")
+                window.statusBar().clearMessage()
+        monkeypatch.setattr(main_window_module, "pair", answered_late)
+        await run_slot(window.on_connect)
+        assert window.client is None and not window.host_edit.isHidden()
+        assert window.statusBar().currentMessage() == "" and errors == []
+        # The code is used up, so what it gave is kept for the server that gave it.
+        saved = window.credentials.get("127.0.0.1", server.port)
+        assert (saved is not None) is (answer == "paired")
+        assert window.credentials.get("192.0.2.1", 8590) is None
+
+    player(scenario)
+
+
+# Bugs caught: 0, False positives: 0
 def test_a_code_that_worked_is_not_sent_again(player, tmp_path):
     async def scenario(window, _server, pairing, errors):
         (tmp_path / "file").write_text("in the way")
@@ -240,5 +268,40 @@ def test_audio_from_the_servers_file_plays_with_the_credential(player, monkeypat
         assert window.player.mpv["http-header-fields"] == ["X-Own: 1"]
         assert errors == []
         assert not any(window.client.credential in message for message in messages)
+
+    player(scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_audio_that_waited_for_its_turn_is_not_added_after_another_seek(player, monkeypatch):
+    def unusable(_path):
+        raise ValueError("no auxiliary tracks today")
+    monkeypatch.setattr(session_module, "AuxiliaryTrack", unusable)
+
+    async def scenario(window, _server, pairing, errors):
+        await run_slot(window.on_connect)
+        window.pair_code_edit.setText(pairing.open_code())
+        await run_slot(window.on_connect)
+        view = window.player
+        async with asyncio.timeout(30):
+            await window._start_session("film.mkv", "server_file")
+            while window._position_s < 1:
+                await asyncio.sleep(0.05)
+            added, command = [], type(view.mpv).command
+
+            def counted(mpv, name, *args, **kwargs):
+                if name == "audio-add":
+                    added.append(args)
+                return command(mpv, name, *args, **kwargs)
+            monkeypatch.setattr(type(view.mpv), "command", counted)
+            with view._http_headers_lock:  # as while mpv opens a file that is slow
+                for waiting, target in enumerate((3, 5), 1):
+                    await window._seek_to_seconds(target, allow_cache=False)
+                    while sum(thread.name.startswith("mpv-external-media-")
+                              for thread in threading.enumerate()) < waiting:
+                        await asyncio.sleep(0.05)
+            while window._position_s < 5.5:
+                await asyncio.sleep(0.05)
+        assert len(added) == 1 and errors == []
 
     player(scenario)

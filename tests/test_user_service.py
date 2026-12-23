@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from dataclasses import replace
 
 import pytest
 
@@ -316,6 +317,30 @@ def test_an_open_window_shows_what_the_restarted_unit_requires(app, env_file, mo
 
     try:
         asyncio.run(scenario())
+    finally:
+        tray.config_window.release()
+        tray.config_window.close()
+        tray.config_window.deleteLater()
+        tray.tray.hide()
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_restart_outside_the_tray_is_noticed_between_two_looks(app, env_file, monkeypatch):
+    env_file.write_text("RELAY_SERVER_ARGS=--require-pairing\n")
+    tray, _notes = _tray(FakeService(RUNNING), env_file, monkeypatch)
+    try:
+        asyncio.run(_start(tray))
+        TrayApp.open_config(tray)
+        tab = tray.config_window.server_tab
+        tray._show_service_state(replace(RUNNING, invocation="1"))
+        tab.mdns_check.setChecked(not tab.mdns_check.isChecked())
+        env_file.write_text("RELAY_SERVER_ARGS=--port 9100\n")
+        tray._show_service_state(replace(RUNNING, invocation="1"))
+        assert tab.pairing_check.isChecked()  # the running server still requires it
+        tray._show_service_state(replace(RUNNING, invocation="2"))
+        assert not tab.pairing_check.isChecked() and tab.pairing_box.isHidden()
+        assert "9100" in tray._address_action.text()
+        assert tab.has_changes()  # the edit that is not saved yet
     finally:
         tray.config_window.release()
         tray.config_window.close()
