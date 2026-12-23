@@ -7,6 +7,7 @@ import base64
 import concurrent.futures
 import json
 import logging
+import threading
 import time
 import uuid
 from enum import Enum
@@ -216,6 +217,8 @@ class Session:
         self._open_task: asyncio.Task | None = None
         self._close_task: asyncio.Task | None = None
         self._closing = asyncio.Event()
+        # Ends the wait of a pipeline still being built (close()).
+        self._cancel_build = threading.Event()
         # No downlink stall closes the session before this (attach()).
         self._stall_grace_until = 0.0
         # Held through a seek: a resume's snapshot waits for it (PROTOCOL §1.2).
@@ -678,10 +681,16 @@ class Session:
                 display_target=display_target,
                 buffer_target_ms=buffer_target_ms,
                 auto=auto,
+                cancel=self._cancel_build,
             )
         except Exception as err:
             if isinstance(err, PipelineConstructionError):
                 self.pipeline = err.pipeline
+            if self._closing.is_set():
+                # Closed meanwhile, which is why the build ended: close()
+                # waits for this task, and answers a teardown.
+                log.info("session %s: closed while its pipeline was built: %s", self.id, err)
+                return
             await self.send("error", code="pipeline_error", message=str(err), fatal=True)
             # Do not await close from the open task: close must wait for this
             # task before acknowledging teardown, and the two would deadlock.
@@ -973,6 +982,7 @@ class Session:
     async def close(self) -> None:
         """Idempotent resource-release barrier for the control connection."""
         self._closing.set()
+        self._cancel_build.set()
         if self._close_task is None:
             self._close_task = asyncio.create_task(self._close_impl(asyncio.current_task()))
         await asyncio.shield(self._close_task)

@@ -455,7 +455,12 @@ class Pipeline:
         buffer_target_ms: int = HIGH_WATERMARK_MS,
         auto: AutoPreset | None = None,
         reuse_held_frames: bool = False,
+        cancel: threading.Event | None = None,
     ):
+        """``cancel`` abandons a construction that waits for its inference
+        worker to start (a first TensorRT engine build takes minutes): the
+        worker is killed and the constructor raises. A close() cannot do that,
+        with no Pipeline to call it on yet."""
         # close() is a native-resource barrier. Install its coordination before
         # constructing any native state so every fully published Pipeline has
         # one observable, idempotent shutdown attempt.
@@ -623,6 +628,7 @@ class Pipeline:
                             io_bits=io_bits,
                             stages=active_stages,
                             out_slots=_WORKER_OUT_SLOTS,
+                            cancel=cancel,
                         )
                     else:
                         from upscale_cli.infer import ChainedUpscaler, OnnxUpscaler

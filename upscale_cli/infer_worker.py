@@ -285,7 +285,8 @@ class SubprocessUpscaler:
                  accept_provider: Callable[[str | None], None] | None = None,
                  io_bits: int = 8,
                  stages: Sequence | None = None,
-                 out_slots: int = 1):
+                 out_slots: int = 1,
+                 cancel: threading.Event | None = None):
         """``max_input_hw`` is the largest frame the caller will send, when it
         can exceed the default 2560x1440 capacity.  ``accept_provider`` sees
         the provider of every worker generation, the initial one and each
@@ -293,7 +294,10 @@ class SubprocessUpscaler:
         rgb48le (uint16) frames, as ``OnnxUpscaler`` does.  ``stages`` passes
         pre-resolved ``ResolvedStage`` entries for single or multi-model runs.
         ``out_slots`` > 1 turns ``shm_out`` into a ring buffer so callers using
-        ``infer_leased`` avoid copying each upscaled frame out of shared memory."""
+        ``infer_leased`` avoid copying each upscaled frame out of shared memory.
+        ``cancel`` is for whoever cannot call ``cancel_leases`` yet, because
+        this constructor waits for the worker to start: setting it kills the
+        worker, and the constructor raises."""
         from upscale_cli.manifest import combined_scale_factor, load_model_spec
 
         if io_bits not in (8, 16):
@@ -347,7 +351,7 @@ class SubprocessUpscaler:
         self._slot_bytes = slot_bytes
         out_bytes = slot_bytes * out_slots
         self._lock = threading.Lock()
-        self._cancelled = threading.Event()
+        self._cancelled = cancel if cancel is not None else threading.Event()
         self._free_slots: queue.Queue[int] = queue.Queue()
         for slot in range(out_slots):
             self._free_slots.put_nowait(slot)
@@ -367,6 +371,7 @@ class SubprocessUpscaler:
             with suppress(Exception):
                 self._release_shared_memory()
             raise
+        self._cancelled = threading.Event()  # from here on cancel_leases()
 
     def _release_shared_memory(self) -> None:
         error = None
