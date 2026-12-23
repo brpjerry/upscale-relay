@@ -47,11 +47,12 @@ def run_passthrough(source, display, tier="lossless-ffv1", **pipeline_kwargs) ->
 
 def relay_epoch(
     source, display, tier="lossless-ffv1", *, payload=lambda index, data: data, eos=True,
-    **pipeline_kwargs,
+    codec=None, **pipeline_kwargs,
 ) -> tuple[bytes, list[str], Pipeline]:
     """Relay one epoch until its EOS or a fatal error: the downlink bytes, the
     errors reported to the client and the closed pipeline. ``payload`` may
-    replace a source packet's bytes; without ``eos`` the source never ends."""
+    replace a source packet's bytes; without ``eos`` the source never ends.
+    ``codec`` stands in for the name this client's demuxer gives."""
     track = VideoTrack(str(source))
     emitted: list[MediaPacket] = []
     errors: list[str] = []
@@ -66,8 +67,9 @@ def relay_epoch(
         errors.append(message)
         done.set()
 
+    video = track.open_session_video_dict()
     pipeline = Pipeline(
-        _config(track.open_session_video_dict()), None, tier, display,
+        _config({**video, "codec": codec or video["codec"]}), None, tier, display,
         emit, on_error, ep="cpu", **pipeline_kwargs,
     )
     try:
@@ -157,6 +159,8 @@ def _write_gop_clip(path, encoder: str, frames: int = 3 * _GOP) -> list[float]:
     options = {"bf": "2"}
     if encoder == "libx265":
         options = {"x265-params": f"bframes=2:keyint={_GOP}:min-keyint={_GOP}:scenecut=0:log-level=none"}
+    elif encoder == "libsvtav1":
+        options = {"preset": "12"}
     picture = np.random.default_rng(1).integers(0, 255, (64 + frames, 64, 3), np.uint8)
     with av.open(str(path), "w") as output:
         stream = output.add_stream(encoder, rate=24, options=options)
@@ -171,6 +175,24 @@ def _write_gop_clip(path, encoder: str, frames: int = 3 * _GOP) -> list[float]:
     times = _video_pts_seconds(str(path))
     assert len(times) == frames
     return times
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("codec", ["av1", "libdav1d"])
+def test_av1_decodes_in_software_under_every_name_clients_send(tmp_path, monkeypatch, codec):
+    # Android names the format; a client that demuxes with FFmpeg sends the
+    # name of its decoder. FFmpeg's own "av1" decoder needs a GPU.
+    if "libsvtav1" not in av.codecs_available:
+        pytest.skip("this PyAV has no AV1 encoder")
+    monkeypatch.delenv("RELAY_NVDEC", raising=False)
+    source = tmp_path / "source.mkv"
+    expected = _write_gop_clip(source, "libsvtav1")
+
+    downlink, errors, pipeline = relay_epoch(source, (64, 64), codec=codec)
+
+    assert errors == []
+    assert _video_pts_seconds(io.BytesIO(downlink)) == expected
+    assert pipeline.stats.packets_dropped == 0
 
 
 # Bugs caught: 0, False positives: 0
