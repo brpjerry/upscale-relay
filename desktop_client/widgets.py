@@ -605,6 +605,63 @@ class IdleHint(QWidget):
         painter.end()
 
 
+class VideoNotice(QLabel):
+    """A few words over the top of the video that go away by themselves.
+
+    It asks for nothing: no button, no focus, and the mouse goes through it to
+    the video. A child of the window's root, like the other cards over the
+    video (AGENTS.md: overlays stay children of the root widget).
+    """
+
+    _HOLD_MS = 8000
+    _MARGIN = 24
+
+    def __init__(self, parent: QWidget, video: QWidget, frames=None):
+        super().__init__(parent)
+        self._video = video
+        self.setObjectName("videoNotice")
+        self.setTextFormat(Qt.PlainText)
+        self.setAlignment(Qt.AlignCenter)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.hide()
+        self._reveal = Reveal(self, offset=QPoint(0, -12), frames=frames)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(self._HOLD_MS)
+        self._timer.timeout.connect(self._reveal.hide)
+
+    @property
+    def shown(self) -> bool:
+        return self._reveal.shown
+
+    def _geometry(self) -> QRect:
+        """Centred over the top of the video, wrapped where that is narrow."""
+        video = QRect(self._video.mapTo(self.parentWidget(), QPoint(0, 0)), self._video.size())
+        self.setWordWrap(False)
+        size = self.sizeHint()
+        width = min(size.width(), max(0, video.width() - 2 * self._MARGIN))
+        height = size.height()
+        if width < size.width():
+            self.setWordWrap(True)
+            height = self.heightForWidth(width)
+        return QRect(video.center().x() - width // 2, video.y() + self._MARGIN, width, height)
+
+    def show_text(self, text: str) -> None:
+        self.setText(text)
+        self._reveal.show(self._geometry())
+        self._timer.start()
+
+    def reposition(self) -> None:
+        if self._reveal.shown:
+            self._reveal.retarget(self._geometry())
+
+    def dismiss(self) -> None:
+        """At once: what it was about has ended."""
+        self._timer.stop()
+        self._reveal.hide_now()
+
+
 class SliderTip(QWidget):
     """Time bubble beside the pointer over a slider, out of the pointer's way.
 

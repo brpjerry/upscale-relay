@@ -54,6 +54,19 @@ loads ancestors before descendants and at most ten pages per directory. Removed
 paths fall back to the nearest available ancestor. Without library capability,
 Local remains usable. The local root directory continues to be remembered.
 
+## When the server does not keep up
+
+If video keeps arriving slower than it plays, a line over the top of the video
+says so and suggests a smaller model or a lower stream quality, or a look at the
+connection if neither is possible. It leaves by itself after eight seconds,
+takes no click or key, and appears once per video until the player is closed. It
+waits for a problem that lasts: three 10-second stretches in a row in which less
+than 95% of the video that playback needs arrived, with playback waiting for
+data at least once, or three interruptions spread over at least 20 seconds
+within 90. The first 15 seconds after opening or seeking do not count, nor does
+a single network interruption, a pause, or a lost connection to the server. The
+cause can be the model or the network.
+
 ## Playback settings and mpv options
 
 The scrollable settings dock separates Streaming, Video timing, Subtitles,

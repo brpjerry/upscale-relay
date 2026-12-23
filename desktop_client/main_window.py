@@ -83,6 +83,7 @@ from .widgets import (
     SlideSlot,
     Spinner,
     StatusDot,
+    VideoNotice,
     VolumeSlider,
     WheelGuard,
     WrapText,
@@ -93,6 +94,7 @@ from .widgets import (
 from .features import DesktopFeatures
 from .browser_state import PROGRESS_ROLE, BrowserTree, LocalLibraryProxy, restore_server_tree
 from .history import server_identity
+from .keep_up import KeepUpMonitor
 from .options import DesktopOptions
 
 try:
@@ -936,6 +938,9 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self._controls_reveal = Reveal(
             self.controls_panel, offset=QPoint(0, self.controls_panel.height()), fade=False,
             show_ms=theme.NORMAL, easing=QEasingCurve(QEasingCurve.OutCubic), frames=self._frame_clock)
+        self.video_notice = VideoNotice(self._root, self.player, frames=self._frame_clock)
+        self._keep_up = KeepUpMonitor()
+        self._keep_up_told: set[str] = set()  # history keys of the videos it spoke for
         # Installed only now: eventFilter reads the widgets created above, and
         # an exception raised inside a Qt virtual is a native crash.
         self.player.installEventFilter(self)  # reposition overlay on resize
@@ -1783,6 +1788,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
                 self._toggle_info_panel()
         if obj is self.player and event.type() == QEvent.Resize:
             self._position_idle_guidance()
+            self.video_notice.reposition()
         if obj is self._root and event.type() == QEvent.Resize:
             if self._controls_overlay or self._controls_dock_h is not None:
                 self._position_overlay()
@@ -2211,6 +2217,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self.client_log.record(
             "control_resuming", host=client.host, port=client.port,
             session=getattr(session, "session_id", None))
+        self._keep_up.restart()  # what stalls now is not a slow stream
         self.statusBar().showMessage(_RESUMING_NOTE)
 
     def _on_control_resumed(self, client) -> None:
@@ -2609,6 +2616,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         )
         self._awaiting_first_frame = True
         self._buffering = False
+        self._keep_up.restart()
         self._restart_accent = True
         self._accent_sample_due = True
         self.audio_delay.setValue(snapshot.audio_delay if snapshot else 0.0)
@@ -3079,6 +3087,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
             self._show_connection("disconnected", connected=False)
         self._session_source = "local"
         self._session_time_base = None
+        self.video_notice.dismiss()  # it spoke for the relay stream
         self._pending_seek_s = None
         self._seek_generation += 1
         self.fallback_btn.setEnabled(False)
@@ -3192,6 +3201,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self._pending_seek_s = target_s
         self._pending_seek_t = time.monotonic()
         self._stable_position = False
+        self._keep_up.restart()
         self._accent_sample_due = True
         self._show_position(target_s)
         self._update_loading()
@@ -3264,6 +3274,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if self._session_path:
             self.client_log.record("session_stop", position=self._position_s)
         self.player.stop()
+        self.video_notice.dismiss()
         self._pending_seek_s = None
         self._seek_generation += 1
         self._set_chapters([])

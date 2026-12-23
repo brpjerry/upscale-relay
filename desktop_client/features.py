@@ -308,9 +308,41 @@ class DesktopFeatures:
             self._update_loading()
         if self._duration_s is None and sample.duration:
             self._duration_s = sample.duration
+        self._watch_keep_up(sample)
         if time.monotonic() - self._last_log_sample >= 10:
             self._last_log_sample = time.monotonic()
             self.client_log.record("telemetry", **asdict(sample))
+
+    def _watch_keep_up(self, sample):
+        """Say it once per video when the stream does not keep up with playback."""
+        if (not sample.stable or self._paused or self._transitioning
+                or self._session_source not in ("uplink", "server_file")
+                or not getattr(self.client, "connected", True)
+                or getattr(self.client, "resuming", False)):
+            self._keep_up.pause()
+            return
+        if (not self._keep_up.sample(
+                time.monotonic(), sample.received_s, sample.starved, sample.speed)
+                or self._history_key in self._keep_up_told):
+            return
+        handle = self.windowHandle()
+        if not self.options.headless and (handle is None or not handle.isExposed()):
+            return  # nobody would see it: said once the window is back
+        self._keep_up_told.add(self._history_key)
+        session = getattr(self.client, "session", None)
+        model = getattr(session, "model", None) or self.settings.model
+        self.client_log.record("not_keeping_up", model=model, quality=self.settings.quality_tier)
+        remedies = []
+        # Auto may have picked no model at all, which the session does not say.
+        if model != "passthrough" and not getattr(session, "model_skipped_by_bounds", False):
+            remedies.append("a smaller model")
+        lossy = [option["id"] for option in self._server_caps.get("quality_options") or []
+                 if not option.get("lossless")]
+        if not lossy or self.settings.quality_tier != lossy[-1]:  # listed from best to lowest
+            remedies.append("a lower stream quality")
+        self.video_notice.show_text("Video arrives slower than it plays. " + (
+            f"{' or '.join(remedies).capitalize()} may help." if remedies
+            else "Check the connection to the server."))
 
     def _key_for(self, source, path):
         host = self.client.host if self.client else self.settings.server_host
