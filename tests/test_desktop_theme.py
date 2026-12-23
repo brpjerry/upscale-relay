@@ -10,7 +10,7 @@ pytest.importorskip("qasync")
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPalette, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QGroupBox, QLabel, QScrollArea, QWidget
 
 import desktop_client.main_window as main_window
 from desktop_client import theme
@@ -123,6 +123,37 @@ def test_settings_sheet_overlays_without_growing_the_window(window):
     assert not window.playback_settings_toggle.isChecked()
 
 
+# Bugs caught: 0, False positives: 0
+def test_nothing_in_the_settings_sheet_is_cut_off_at_its_right_edge(window):
+    # The sheet has a fixed width and does not scroll sideways, so one control
+    # that asks for more pushes the end of every row out of sight.
+    window.resize(1200, 700)
+    window.show()
+    window.playback_settings.show()
+    QApplication.instance().processEvents()
+    scroll = window.playback_settings.findChild(QScrollArea)
+    page = scroll.widget()
+    # Where every row's control ends, whatever the font: labels may be shortened.
+    controls = [c for group in page.findChildren(QGroupBox)
+                for c in group.findChildren(QWidget, options=Qt.FindDirectChildrenOnly)
+                if c.isVisible() and not isinstance(c, QLabel)]
+    assert window.theme_switch in controls and window.mpv_controls["video-sync"] in controls
+    width = scroll.viewport().width()
+    assert page.width() <= width
+    assert max(c.mapTo(page, QPoint(c.width(), 0)).x() for c in controls) <= width
+    # A dropdown too narrow for its longest entry still lists it in full.
+    combo = window.mpv_controls["video-sync"]
+    combo.showPopup()
+    try:
+        QApplication.instance().processEvents()
+        view = combo.view()
+        metrics = view.fontMetrics()
+        widest = max(metrics.horizontalAdvance(combo.itemText(row)) for row in range(combo.count()))
+        assert view.viewport().width() >= widest + 2 * 8  # the theme's padding beside an item
+    finally:
+        combo.hidePopup()
+
+
 def test_connection_state_drives_the_top_bar(window):
     window.show()
     assert window.connect_btn.property("primary") is True
@@ -197,7 +228,6 @@ def test_wheel_over_a_settings_dropdown_scrolls_the_sheet_instead(window):
     QApplication.instance().processEvents()
     combo = window.fit_combo
     before = combo.currentIndex()
-    from PySide6.QtWidgets import QScrollArea
     bar = window.playback_settings.findChild(QScrollArea).verticalScrollBar()
     assert bar.maximum() > 0
     centre = QPointF(combo.rect().center())
