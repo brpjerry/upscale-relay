@@ -45,9 +45,11 @@ so within 30 s), and the
 pipeline close that follows is bounded at 15 s, after which it counts as
 failed. A session that had finished opening, and was not opened for a resume
 (§1.2), is therefore gone, or `restart_required` is set, within 45 s; it stays listed until then, so a
-listed session means "keep polling", not "stuck". One case takes longer: a
-session whose `open_session` was still running (a first-use TensorRT engine
-build) is closed only after that build returns, which can take minutes.
+listed session means "keep polling", not "stuck". Closing a session whose
+`open_session` is still running ends a first-use TensorRT engine build within
+seconds; the unfinished engine is thrown away and the next open starts over.
+One case takes longer: a model that runs inside the server process (no
+TensorRT) finishes loading first.
 
 Recovery procedure both clients implement: a client that did not receive
 `closed` remembers the session id with the server's host and port. On its next

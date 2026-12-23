@@ -150,6 +150,24 @@ def test_recovered_worker_that_lost_the_gpu_is_rejected(tmp_path, monkeypatch):
         worker.close()
 
 
+# Bugs caught: 0, False positives: 0
+def test_a_worker_that_gets_ready_as_it_is_cancelled_is_not_kept(tmp_path, monkeypatch):
+    # Its session is closing: the caller must not go on with it.
+    _provider_swap_workers(monkeypatch)
+    cancel, workers = threading.Event(), []
+    start = infer_worker.SubprocessUpscaler._start_worker
+
+    def ready_then_cancelled(self):
+        start(self)
+        workers.append(self._proc)
+        cancel.set()
+
+    monkeypatch.setattr(infer_worker.SubprocessUpscaler, "_start_worker", ready_then_cancelled)
+    with pytest.raises(RuntimeError, match="closed"):
+        infer_worker.SubprocessUpscaler(str(tmp_path / "model2x.onnx"), cancel=cancel)
+    assert workers[0].poll() is not None
+
+
 def test_recovery_keeps_deliberate_cpu_inference(tmp_path, monkeypatch):
     import functools
     import numpy as np

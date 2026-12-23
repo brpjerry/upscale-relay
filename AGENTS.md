@@ -265,7 +265,9 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
 - **TensorRT heap corruption → subprocess isolation:** `SubprocessUpscaler`
   runs TensorRT out-of-process with restart-once-on-crash. A close never waits
   out a hung or restarting worker: `cancel_leases` cuts the wait short
-  (`CLOSE_GRACE`) and the inference thread kills the worker. The uint8/rgb48
+  (`CLOSE_GRACE`) and the inference thread kills the worker. While a session
+  opens there is no upscaler to call yet: `Session.close` sets the `cancel`
+  event it gave `Pipeline`, and the constructor kills the worker. The uint8/rgb48
   wrapper tails must stay `Transpose(float) → Cast(uint8)` (3–5x faster TRT
   engines; uint8 only legal at network boundaries). `rgb48le` crosses TRT as
   uint8 byte pairs `[N, H, W, 3, 2]` (`wrap_rgb48_io`). Keep
