@@ -174,20 +174,19 @@ def test_accent_from_frame_follows_the_dominant_colour_and_ignores_grey():
     assert neutral.hslSaturationF() < 0.05 and neutral.lightnessF() > 0.9
 
 
-# Bugs caught: 0, False positives: 4
+# Bugs caught: 0, False positives: 6
 def test_accent_choice_persists_and_restyles(window):
     app = QApplication.instance()
     window.show()
     assert window.settings.accent == "auto"
     window.accent_picker.picked.emit("#4fd68f")
     assert window.settings.accent == "#4fd68f"
-    QTest.qWait(theme.ACCENT_FADE + 200)  # the colour glides to its target
-    assert theme.accent_source() == QColor("#4fd68f")
-    assert app.palette().color(QPalette.Highlight) == QColor(theme.current().accent)
-    assert window.connect_btn.palette().color(QPalette.Highlight) == QColor(theme.current().accent)
+    # The colour glides to its target, and the widgets take it over after that.
+    assert wait_until(lambda: theme.accent_source() == QColor("#4fd68f"))
+    for widget in (app, window.connect_btn):
+        assert wait_until(lambda: widget.palette().color(QPalette.Highlight) == QColor(theme.current().accent))
     window.accent_picker.picked.emit("auto")
-    QTest.qWait(theme.ACCENT_FADE + 200)
-    assert theme.accent_source() == QColor(theme.DEFAULT_ACCENT)  # nothing is playing
+    assert wait_until(lambda: theme.accent_source() == QColor(theme.DEFAULT_ACCENT))  # nothing is playing
     assert window.accent_hint.text() == "Follows the video that is playing"
 
 
