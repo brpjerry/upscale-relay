@@ -435,7 +435,7 @@ def test_server_history_and_browser_state_follow_the_server_id(window):
     async def scenario():
         caps = {"server_name": "test", "models": [{"name": "passthrough"}], "server_id": "box-1"}
         first = FakeLibraryClient()
-        first.host, first.port = "192.168.0.115", 8590
+        first.host, first.port = "192.0.2.10", 8590
         await window._adopt_connected_client(first, caps)
         window.history.save(window._key_for("server_file", "Shows/a.mkv"), 300, 1400)
         endpoint = window._browser_endpoint
@@ -447,7 +447,7 @@ def test_server_history_and_browser_state_follow_the_server_id(window):
         assert window.history.entries[window._key_for("server_file", "Shows/a.mkv")].resume == 300
         # A different server at the first address does not inherit it.
         other = FakeLibraryClient()
-        other.host, other.port = "192.168.0.115", 8590
+        other.host, other.port = "192.0.2.10", 8590
         await window._adopt_connected_client(other, {**caps, "server_id": "box-2"})
         assert window._key_for("server_file", "Shows/a.mkv") not in window.history.entries
     asyncio.run(scenario())

@@ -108,7 +108,7 @@ of both branches passed **545, 5 skipped** on Linux and **556, 2 skipped** on
 Windows, clearing all six Windows failures the audit recorded.
 
 End to end, the Linux laptop client ran against the real Windows relay
-(`192.168.0.115:8690`, TensorRT, NVENC, library on SMB), first on the unfixed
+(`192.0.2.10:8690`, TensorRT, NVENC, library on SMB), first on the unfixed
 baseline and then on the server branch, from the merged tree:
 
 | Check | Baseline | Fixed |

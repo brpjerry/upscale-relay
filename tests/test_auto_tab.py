@@ -387,6 +387,26 @@ def test_a_model_with_a_wrong_settings_file_is_neither_offered_nor_saved(tray, m
 
 
 # Bugs caught: 0, False positives: 0
+def test_a_model_whose_settings_file_is_a_broken_link_is_not_offered(tray, models):
+    link = models / "4x_Big.json"
+    try:
+        link.symlink_to(models / "gone.json")
+    except OSError:
+        pytest.skip("this user cannot create links")
+    _write(models / "auto.json", {"ranges": [
+        {"max_height": 479, "model": "4x_Big"},
+        {"max_height": None, "model": "2x_Up"},
+    ]})
+    tab = _auto_tab(tray)
+    assert "4x_Big" not in tab.choices()
+    # Like any other settings file the server cannot read.
+    assert _rows(tab)[0] == (479, "4x_Big (settings file is wrong)")
+    assert "4x_Big.json" in tab.note_label.text()
+    models_found, presets_found = PresetStore(models).available()
+    assert models_found | presets_found == set(discover_models(str(models)))
+
+
+# Bugs caught: 0, False positives: 0
 def test_a_preset_the_server_accepts_is_offered_whatever_its_file_name(tray, models):
     # The Presets tab would not create this name, but the server runs the file.
     _write(models / ".Mine.multi.json", {"stages": [{"model": UP2}]})
