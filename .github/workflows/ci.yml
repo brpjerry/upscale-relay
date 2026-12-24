@@ -66,7 +66,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           RELAY_LOSSLESS_HEVC_PROFILE: x265-ultrafast
-        run: python -m pytest tests -q
+        run: python -m pytest tests -q -rfEs
 
   windows-test:
     if: ${{ !inputs.arch-only && !inputs.skip-ci }}
@@ -82,11 +82,22 @@ jobs:
           python-version: "3.14"
       - name: Install
         run: python -m pip install -e . pytest
+      - name: Install ffmpeg for the display mapping tests
+        shell: pwsh
+        # The folder of ffmpeg.exe itself goes on PATH. What Chocolatey puts
+        # there is a launcher, and killing that leaves ffmpeg running.
+        run: |
+          choco install ffmpeg --version 9.1.0 --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw "choco install ffmpeg failed" }
+          $bin = "$env:ChocolateyInstall\lib\ffmpeg\tools\ffmpeg\bin"
+          & "$bin\ffmpeg.exe" -version
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg does not run" }
+          Add-Content $env:GITHUB_PATH $bin
       - name: Run tests
         env:
           # GitHub runners have no NVIDIA GPU; use the software HEVC encoder.
           RELAY_LOSSLESS_HEVC_PROFILE: x265-ultrafast
-        run: python -m pytest tests -q
+        run: python -m pytest tests -q -rfEs
 
   arch-package:
     runs-on: ubuntu-latest
