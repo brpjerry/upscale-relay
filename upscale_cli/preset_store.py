@@ -603,7 +603,7 @@ def read_model_scale(model_path: str | Path) -> int | None:
     """
     path = Path(model_path)
     sidecar = path.with_suffix(".json")
-    if os.path.lexists(sidecar):  # the server does not replace a broken link either
+    if sidecar.exists(follow_symlinks=False):  # the server does not replace a broken link either
         return ModelManifest._read(sidecar).scale_factor
     return ModelManifest.generated_for(path).scale_factor
 

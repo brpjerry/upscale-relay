@@ -399,10 +399,12 @@ def test_a_model_whose_settings_file_is_a_broken_link_is_not_offered(tray, model
     ]})
     tab = _auto_tab(tray)
     assert "4x_Big" not in tab.choices()
-    # Like any other settings file the server cannot read.
+    # Reported like any other settings file the server cannot read.
     assert _rows(tab)[0] == (479, "4x_Big (settings file is wrong)")
     assert "4x_Big.json" in tab.note_label.text()
+    # The tab, upscale-cli and the server agree on what a range may use.
     models_found, presets_found = PresetStore(models).available()
+    assert set(tab.choices()) == {"passthrough"} | models_found | presets_found
     assert models_found | presets_found == set(discover_models(str(models)))
 
 
