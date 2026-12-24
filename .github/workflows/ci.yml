@@ -66,7 +66,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           RELAY_LOSSLESS_HEVC_PROFILE: x265-ultrafast
-        run: python -m pytest tests -q -rs
+        run: python -m pytest tests -q -rfEs
 
   windows-test:
     if: ${{ !inputs.arch-only && !inputs.skip-ci }}
@@ -97,7 +97,7 @@ jobs:
         env:
           # GitHub runners have no NVIDIA GPU; use the software HEVC encoder.
           RELAY_LOSSLESS_HEVC_PROFILE: x265-ultrafast
-        run: python -m pytest tests -q -rs
+        run: python -m pytest tests -q -rfEs
 
   arch-package:
     runs-on: ubuntu-latest
