@@ -231,7 +231,7 @@ path mapping remains planned; see
 - **Pairing:** server advertisement and desktop/Android discovery are implemented.
   A server can require pairing (`--require-pairing`, PROTOCOL §7.1): a code pairs
   a device, which keeps a credential of its own that can be revoked. The desktop
-  player and `relay-client` pair; Android cannot yet. There is no TLS.
+  player, `relay-client` and the Android app (from 1.4.0) pair. There is no TLS.
 - **Model management:** discovery, selection, and mid-play switching work now.
   Add directory watching, manifest validation UX, and benchmark metadata in
   capabilities.
