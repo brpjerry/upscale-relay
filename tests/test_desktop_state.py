@@ -68,7 +68,7 @@ def test_source_identity_normalizes_paths_and_keeps_endpoints_separate(tmp_path)
 
 def test_server_id_follows_the_server_across_addresses():
     key = lambda host, port, server_id: source_key("server_file", "Shows/a.mkv", host, port, server_id)
-    assert key("192.168.0.115", 8590, "abc") == key("relay.local", 9000, "abc")
+    assert key("192.0.2.10", 8590, "abc") == key("relay.local", 9000, "abc")
     assert key("relay.local", 8590, "abc") != key("relay.local", 8590, "def")
     # No (or an unusable) id: the address identifies the server, as before.
     for unusable in (None, "", 7, "a/b", "x" * 65, "caf\u00e9"):

@@ -227,7 +227,7 @@ def test_multiple_library_roots_disambiguate_duplicate_folder_names(tmp_path):
 
 
 def test_unc_share_root_uses_client_safe_virtual_name():
-    root = PureWindowsPath(r"\\192.168.0.74\data4")
+    root = PureWindowsPath(r"\\192.0.2.20\data4")
     assert root.name == ""  # UNC share roots are entirely represented by drive/anchor.
     assert _root_name(root) == "data4"
 
