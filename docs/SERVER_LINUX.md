@@ -147,6 +147,20 @@ whole picture by no more than 0.1 on average. On the lossless quality levels onl
 identical frames count, which compressed videos hardly have. The option is off by
 default, because very slow movement can stay within these limits.
 
+### Upscaled downloads
+
+Clients can download a library video upscaled. The server renders it into
+`~/.cache/upscale-relay/downloads` and deletes it there once the client has it. An
+episode can take tens of gigabytes at the high quality levels; to use another
+disk, name a folder on it in `RELAY_SERVER_ARGS`:
+
+```bash
+RELAY_SERVER_ARGS=--library /srv/video --downloads-dir /srv/scratch/upscale-relay
+```
+
+See [SERVER_LIBRARY.md](SERVER_LIBRARY.md#upscaled-downloads) for how long files stay
+and what happens on a full disk.
+
 ### Pairing (optional)
 
 By default the server lets in every device. With `--require-pairing` in

@@ -74,6 +74,30 @@ routes are advertised and the desktop retains its local-only browser appearance.
   `session_opened`.
 - Seek commands operate on the server-side `VideoTrack`; downlink epoch,
   discontinuity, decode-and-discard, and pacing rules are unchanged.
+- `POST /downloads` renders one library video into a finished MKV, with the
+  settings playback would use, which the client fetches while it grows
+  ([PROTOCOL.md §8](PROTOCOL.md#8-upscaled-downloads), `relay_server/downloads.py`).
+
+### Upscaled downloads
+
+A client with this feature offers it on the videos of the server library. The
+server renders one download at a time, in the order they were asked for, at full
+speed and also while someone watches: both then share the GPU.
+
+The file waits in `~/.cache/upscale-relay/downloads` (`$XDG_CACHE_HOME`; on Windows
+beside the instance lock) until the client has it and deletes it here.
+`relay-server --downloads-dir FOLDER` puts it elsewhere. **The size follows the
+quality level:** the lossless ones and the lowest QP numbers can take tens of
+gigabytes for an episode in 4K, so choose a disk with room for a few of them.
+The server keeps 2 GiB of the disk free. Below that, a render waits while a
+finished file is still to be fetched, and fails when there is none.
+
+A finished file that nobody asks for goes after 48 hours, and every start of the
+server deletes what the last run left. It deletes only files with names of its
+own making (32 hex digits and `.mkv`).
+
+A few MP4 track types have no place in Matroska. Text subtitles become SubRip;
+anything else is left out, and the job's `message` says so.
 
 ### Client core and desktop UI
 

@@ -12,6 +12,7 @@ channels per session:
 Status/metrics: `GET /status` on the control port returns JSON. Most of it is
 diagnostic (pipeline rates, stage times, queue depths; consumed by GUIs and
 tests) and may change without notice. The fields in §1.1 are a stable contract.
+Upscaled downloads, which need no session, have their own HTTP routes (§8).
 The server-library HTTP surface is documented in
 [SERVER_LIBRARY.md](SERVER_LIBRARY.md).
 
@@ -28,6 +29,7 @@ session's native resources. It may poll `GET /status` instead.
 | `native_teardown_error` | `null`, or `{session_id, error, restart_required: true}` describing the most recent failed close. Informational: `restart_required` is `true` in every response where this is non-null (it is derived from it), and it is the flag to act on, since the named session is not necessarily the poller's |
 | `sessions[].pipeline.auto` | diagnostic, present only for sessions opened with `model:"Auto"`: `{range_max_height:int\|null, model:str}`, the Auto range the source fell in (`null`: the final "above" range) and the model, preset or `passthrough` it names. `active_stages` lists the stages actually running after the display trim. `models` lists `Auto` first when it is advertised |
 | `sessions[].pipeline.held_frames` | diagnostic: `{reused:int, rate:float}`, how many frames repeated the one before and got its upscaled picture instead of a run of the model, and their share of all frames that got this far, over all epochs. A seek may still discard some of them before they are encoded. `null` unless the server reuses held frames (`--reuse-held-frames`, or the switch in its tray app) and the session runs a model. A repeat is sent with its own PTS |
+| `downloads` | diagnostic: `null` without the feature, else `{queued:int, ready:int, rendering}`, where `rendering` is `null` or the pipeline numbers of the download being rendered (§8). It names no job |
 
 Ordering guarantee: a session leaves `sessions` only after its native close
 (pipeline workers, encoder/mux and inference owners) has returned, whatever
@@ -270,7 +272,7 @@ No message type is involved and no protocol version change is required.
 
 | type | fields | notes |
 |---|---|---|
-| `capabilities` | `protocol_version:int`, `server_name:str`, `models:[{name, scale_factor?, multi:bool?, auto:bool?}]`, `quality_tiers:[str]`, `quality_options:[{id,label,codec,lossless,android_supported,p95_mbps}]`, `resize_algorithms:[str]`, `default_resize_algorithm:str`, `library:bool`, `library_sort:[str]`, `muxed_aux_tracks:bool`, `attachment_cache:int`, `high_bit_depth:bool?`, `display_mapping:bool?`, `session_resume:bool?`, `media_reattach:bool?`, `server_id:str?` | `models` lists both single `.onnx` models and server-side `.multi.json` presets (the latter carry `multi: true` and nominal combined `scale_factor`). Single models and `.multi.json` stages enforce manifest `max_height` (with 16:9-derived `max_width` so scope crops such as 3840x1600 are guarded too): stages above the ceiling are skipped automatically, and if no stage applies the session runs passthrough without spawning an inference worker. When the server has a valid Auto table (`<models-dir>/auto.json`), `models` begins with `{name:"Auto", auto:true}`: this entry alone has no `scale_factor` (and no `multi`), and it is listed first so clients that pick the first entry default to it. A session opened with `model:"Auto"` picks a model or preset (or passthrough) from the source's height range, then drops the 2x-and-larger stages its `display`/`fit_mode` output does not need (1x stages always run); if nothing remains it runs passthrough without an inference worker. `Auto` is then a reserved name like `passthrough`: an `Auto.onnx` or `Auto.multi.json` is not advertised. Without a valid table there is no `Auto` entry and `model:"Auto"` is `unknown_model`. `auto` is informational; additive, no protocol version change. `quality_tiers` remains the authoritative ID list; `quality_options` supplies presentation metadata. `library` means the library HTTP API is available. `muxed_aux_tracks` permits the opt-in mode. `attachment_cache >= 1` permits authenticated content-addressed attachment manifests; absent/zero means embedded attachments only. `high_bit_depth` permits `open_session.high_bit_depth` (§3.5). `display_mapping` permits `display_target` (§3.6). `session_resume` permits `open_session.resume` and `resume_session` (§1.2). `media_reattach` permits replacing the media connections of a session opened with `resume` (§1.3). `server_id` is an opaque, non-secret identity for this server install, for keying per-server client state (history, watched flags, recents): 1-64 characters from `[A-Za-z0-9_-]`, stable across restarts, settings changes, address or port changes and upgrades. Clients must treat a missing value, or one outside that format, as absent and fall back to their own host:port. The server generates it once and keeps it in a `server-id` file in its per-user state directory (beside the instance lock; `UPSCALE_RELAY_LOCK_DIR` overrides it); deleting the file makes a new id, and a copied state directory shares its id. Additive: no protocol version change |
+| `capabilities` | `protocol_version:int`, `server_name:str`, `models:[{name, scale_factor?, multi:bool?, auto:bool?}]`, `quality_tiers:[str]`, `quality_options:[{id,label,codec,lossless,android_supported,p95_mbps}]`, `resize_algorithms:[str]`, `default_resize_algorithm:str`, `library:bool`, `library_sort:[str]`, `muxed_aux_tracks:bool`, `attachment_cache:int`, `high_bit_depth:bool?`, `display_mapping:bool?`, `session_resume:bool?`, `media_reattach:bool?`, `downloads:bool?`, `server_id:str?` | `models` lists both single `.onnx` models and server-side `.multi.json` presets (the latter carry `multi: true` and nominal combined `scale_factor`). Single models and `.multi.json` stages enforce manifest `max_height` (with 16:9-derived `max_width` so scope crops such as 3840x1600 are guarded too): stages above the ceiling are skipped automatically, and if no stage applies the session runs passthrough without spawning an inference worker. When the server has a valid Auto table (`<models-dir>/auto.json`), `models` begins with `{name:"Auto", auto:true}`: this entry alone has no `scale_factor` (and no `multi`), and it is listed first so clients that pick the first entry default to it. A session opened with `model:"Auto"` picks a model or preset (or passthrough) from the source's height range, then drops the 2x-and-larger stages its `display`/`fit_mode` output does not need (1x stages always run); if nothing remains it runs passthrough without an inference worker. `Auto` is then a reserved name like `passthrough`: an `Auto.onnx` or `Auto.multi.json` is not advertised. Without a valid table there is no `Auto` entry and `model:"Auto"` is `unknown_model`. `auto` is informational; additive, no protocol version change. `quality_tiers` remains the authoritative ID list; `quality_options` supplies presentation metadata. `library` means the library HTTP API is available. `muxed_aux_tracks` permits the opt-in mode. `attachment_cache >= 1` permits authenticated content-addressed attachment manifests; absent/zero means embedded attachments only. `high_bit_depth` permits `open_session.high_bit_depth` (§3.5). `display_mapping` permits `display_target` (§3.6). `session_resume` permits `open_session.resume` and `resume_session` (§1.2). `media_reattach` permits replacing the media connections of a session opened with `resume` (§1.3). `downloads` permits the upscaled downloads of §8. `server_id` is an opaque, non-secret identity for this server install, for keying per-server client state (history, watched flags, recents): 1-64 characters from `[A-Za-z0-9_-]`, stable across restarts, settings changes, address or port changes and upgrades. Clients must treat a missing value, or one outside that format, as absent and fall back to their own host:port. The server generates it once and keeps it in a `server-id` file in its per-user state directory (beside the instance lock; `UPSCALE_RELAY_LOCK_DIR` overrides it); deleting the file makes a new id, and a copied state directory shares its id. Additive: no protocol version change |
 | `session_opened` | `session_id:str`, `media_port:int`, `uplink_token:str?`, `downlink_token:str`, `epoch:int(=0)`, `source:str`, `time_base:[num,den]`, `duration_s:float?`, `avg_rate:[num,den]?`, `chapters:[...]?`, `downlink_container:"matroska"`, `downlink_codec:str`, `downlink_extradata_b64:str?`, `downlink_width:int`, `downlink_height:int`, `fit_mode:str`, `resize_algorithm:str`, `aux_tracks:"external"\|"muxed"`, `aux_attachments:"embedded"\|"cached"`, `attachment_manifest:[{name,mimetype,size,sha256}]?`, `attachment_token:str?`, `source_has_audio:bool?`, `source_has_auxiliary:bool?`, `downlink_bit_depth:int?`, `downlink_color:{primaries,transfer,matrix,range}?`, `downlink_dolby_vision:bool?`, `source_bit_depth:int?`, `downlink_mapping:{...}?`, `buffer_target_ms:int?`, `model_skipped_by_bounds:bool?`, `resume_token:str?`, `resume_grace_s:float?` | Effective choices are authoritative. The `downlink_*` colour fields and `source_bit_depth` are §3.5's, `downlink_mapping` §3.6's; absent means an 8-bit downlink from a server that predates them. `buffer_target_ms` is the client buffer the server keeps topped off (§5); absent means 10 000. `model_skipped_by_bounds` is true when manifest `max_height`/`max_width` skipped every stage and the session ran passthrough; absent or false otherwise (for `Auto`, false when its range is passthrough or the display trim removed every stage). `resume_token` and `resume_grace_s` come together, and only when `open_session` asked for `resume` (§1.2); absent, the session ends with its control connection. A client omits its external original-media source after muxed confirmation or confirmed absence of source audio/subtitle tracks. `cached` means attachment bodies are omitted from every epoch and both manifest and token are required; `embedded` means any accepted attachments remain in each Matroska header. Absent auxiliary mode fields mean `external` and `embedded` |
 | `state` | `state:"open"\|"playing"\|"paused"\|"closed"` | emitted on every transition |
 | `session_progress` | `stage:str`, `message:str`, `elapsed_s:float` | ticked ~every 2 s while a slow `open_session` is being processed (today: `stage:"pipeline_init"`, e.g. a first-use TensorRT engine build, which can run for minutes). Clients must treat it as a keepalive for the pending open — refresh the open_session timeout on every tick — and should surface `message` as a loading indicator. Quick opens send none |
@@ -759,3 +761,97 @@ within 5 seconds without one, which ends its session. A client that gets
 
 **What the server stores:** a salted hash of each credential and of the open
 code, in files that only its user can read. Neither appears in a log.
+
+## 8. Upscaled downloads
+
+With `capabilities.downloads: true` the server renders a library video into a
+file, and the client fetches that file over HTTP on the control port while it is
+still being rendered. No session, WebSocket or media connection is involved, so
+the client may sleep, close or lose its network meanwhile. Pairing applies as to
+every route (§7.1).
+
+The result is a finished, indexed Matroska file: the upscaled video with the
+source's PTS (moved to start at zero for a source that starts later), the audio
+and subtitle tracks, all fonts, the chapters and the title. Keyframes are at most
+4 s apart.
+
+| Request | Answer |
+|---|---|
+| `POST /downloads` | 201 and a new job, or 200 and the job this `request_id` already has |
+| `GET /downloads/{id}` | 200 and the job; 404 `unknown_download` |
+| `GET /downloads/{id}/file` | the bytes that exist now, see below |
+| `DELETE /downloads/{id}` | 204, also for an unknown id. Ends the render and deletes the file |
+
+An error has the body `{"error": code, "message": str}`. Clients decide by the HTTP
+status and show the `message`.
+
+**Asking for one.** The body of the POST is a JSON object: `path`, relative to the
+library, and these `open_session` fields with the meaning, checks and defaults
+they have there: `model`, `quality_tier`, `display`, `fit_mode?`,
+`resize_algorithm?`, `high_bit_depth?`, `display_target?`. A stream is mapped anew
+when the client's display changes and a file is not, so `display_target` names
+what the screen can show at its best.
+
+`request_id?` is 32 hex characters that the client chose for this download. While
+the server has a job with that `request_id`, in any state, it answers with that
+job and starts nothing. A repeat that arrives while the first POST is still being
+checked waits for that check and gets the same outcome. A client saves the id
+before it posts, sends it again when it did not get the answer, and takes a new
+one after `unknown_download` or `failed`.
+
+| Status | `error` | |
+|---|---|---|
+| 400 | `bad_message`, `unknown_model`, `unknown_tier`, `unknown_resize_algorithm` | final |
+| 404 | `not_found`: `path` is not a playable library file | final |
+| 429 | `too_many_downloads`: the server holds 200 jobs | repeat later, with the same `request_id` |
+| 503 | `server_restart_required` (§1.1); `downloads_unavailable`: the server cannot use its folder, or is shutting down | repeat later, with the same `request_id` |
+
+**The job:**
+
+```
+{ "id": str,                  // 32 hex characters, not guessable
+  "path": str,
+  "file_name": str,           // "<source stem>.mkv", a suggestion
+  "state": "queued" | "rendering" | "ready" | "failed",
+  "progress": float | null,   // 0..1, of the render
+  "fps": float | null, "eta_s": float | null,
+  "message": str | null,      // to show in any state: engine build, a wait, a track left out
+  "available": int,           // bytes that can be fetched now; only grows
+  "size": int | null,         // of the whole file, once ready
+  "head_size": int | null,    // once ready: this many first bytes were rewritten
+  "duration_s": float | null, "width": int | null, "height": int | null,
+  "bit_depth": int | null, "color": {primaries,transfer,matrix,range} | null,
+  "model": str, "quality_tier": str,
+  "error": str | null }       // why it failed, to show
+```
+
+`available` falls back to 0 only when a job fails. Clients poll about every 2 s
+while a job is queued or rendering, and ignore unknown fields. Whoever knows an id
+can fetch and delete its file, so it belongs in no log.
+
+**Fetching the file.** With `Range: bytes=N-` or `bytes=N-M` the answer is 206 with
+what exists of the range at that moment. `Content-Range` ends in `/*` until the job
+is ready and in the size from then on. The answer is 416 `range_not_satisfiable`
+when nothing exists at N yet, and for `bytes=-N` before the job is ready; it is 400
+for a malformed range. Without `Range` it is 200 with the whole file once the job is
+ready, and 409 `not_ready` before. There is no `ETag`: an id names one file for
+good. The server cuts the connection when it drops the job during a transfer, so a
+short body means: poll again.
+
+The muxer appends while it renders, and at the end goes back to complete the
+header (duration, index position). So a client:
+
+1. after each poll, appends bytes `have`..`available - 1`;
+2. once the job is `ready` and it has `size` bytes, fetches `0`..`head_size - 1`
+   again and writes them over the old ones;
+3. checks the size, gives the file its name, and only then sends the DELETE.
+
+An interrupted transfer goes on at the length of the partial file, as long as the
+server still knows the job. After `failed` or a 404 the partial file is worthless:
+the bytes of another job never continue it.
+
+**On the server** one download renders at a time, in the order they were posted,
+beside playback and without yielding to it. A finished file that nobody asks for
+is deleted after 48 h. Jobs and files do not survive a restart of the server: a
+client that gets a 404 for a job it still wants posts it again. A native close that
+fails sets `restart_required`, as for a session; jobs that wait then stay `queued`.
