@@ -16,6 +16,7 @@ import pytest
 
 from ports import free_port_pair
 from test_display_mapping import _FakeMapper, _hdr10plus_file
+from relay_media import AuxiliaryTrack
 from relay_server import downloads as downloads_module
 from relay_server.library import LibraryPathError
 from relay_server.pipeline import FILE_KEYFRAME_INTERVAL_S, GrowingFile, Pipeline, PipelineCloseError
@@ -40,7 +41,7 @@ def _pgs(display_s: float) -> bytes:
     return segment(0x16, bytes.fromhex("0140004010000080000000")) + segment(0x80, b"")
 
 
-def _make_film(path: Path) -> None:
+def _make_film(path: Path, bitmap_subtitles: bool = True) -> None:
     """H.264 with B-frames, AAC, text and bitmap subtitles, a font and chapters."""
     texts = av.open(io.BytesIO(
         b"1\n00:00:01,000 --> 00:00:02,000\nHello\n\n2\n00:00:09,000 --> 00:00:10,000\nBye\n"),
@@ -62,10 +63,13 @@ def _make_film(path: Path) -> None:
         text = out.add_stream_from_template(texts.streams[0])
         text.metadata["language"] = "eng"
         text.disposition = av.stream.Disposition.default | av.stream.Disposition.forced
-        bitmap = out.add_stream_from_template(bitmaps.streams[0])
-        bitmap.metadata["language"] = "ger"
+        sources = [(texts, text)]
+        if bitmap_subtitles:
+            bitmap = out.add_stream_from_template(bitmaps.streams[0])
+            bitmap.metadata["language"] = "ger"
+            sources.append((bitmaps, bitmap))
         out.add_attachment("Big Font.ttf", "font/ttf", FONT)
-        subtitles = [(packet, target) for source, target in ((texts, text), (bitmaps, bitmap))
+        subtitles = [(packet, target) for source, target in sources
                      for packet in source.demux() if packet.size]
         subtitles.sort(key=lambda item: item[0].pts * item[0].time_base)
         samples = 0
@@ -222,6 +226,8 @@ def test_a_client_that_fetches_during_the_render_gets_the_whole_film(
         assert (await client.bytes(job["id"]))[0] == 409  # no whole file yet
         end = early["available"]
         assert (await client.bytes(job["id"], f"{end + 10 ** 9}-"))[0] == 416
+        assert (await client.bytes(job["id"], "-10"))[0] == 416  # no end yet
+        assert (await client.bytes(job["id"], "9-5"))[0] == 400
         status, content_range, data = await client.bytes(job["id"], "0-99")
         assert (status, content_range, len(data)) == (206, "bytes 0-99/*", 100)
 
@@ -246,6 +252,9 @@ def test_a_client_that_fetches_during_the_render_gets_the_whole_film(
             file.write(data)
         served = client.server.downloads.directory / f"{job['id']}.mkv"
         assert fetched.read_bytes() == served.read_bytes() == (await client.bytes(job["id"]))[2]
+        assert (await client.bytes(job["id"], "-10")) == (
+            206, f"bytes {job['size'] - 10}-{job['size'] - 1}/{job['size']}",
+            served.read_bytes()[-10:])
         # Only what comes before the video is worth fetching twice.
         assert job["head_size"] < len(FONT) + 100_000
         await client.delete(job["id"])
@@ -346,6 +355,7 @@ def test_a_render_waits_for_room_that_a_finished_file_takes(tmp_path, library, m
         second = await client.post("Shows/Two.mkv")
         waiting = await client.until(second["id"], lambda job: "disk space" in (job["message"] or ""))
         assert waiting["state"] == "rendering"
+        assert waiting["width"] is None  # it holds nothing of the GPU meanwhile
         monkeypatch.setattr(downloads_module, "MIN_FREE_BYTES", 0)
         assert (await client.ends(second["id"]))["state"] == "ready"
         # With nothing left to fetch there is nothing to wait for.
@@ -520,7 +530,8 @@ def test_only_library_videos_and_known_settings_are_accepted(tmp_path, library, 
                 ({"fit_mode": "nope"}, "bad_message"),
                 ({"high_bit_depth": "nope"}, "bad_message"),
                 ({"display_target": {"transfer": "nope"}}, "bad_message"),
-                ({"display": {"w": "wide"}}, "bad_message")):
+                ({"display": {"w": "wide"}}, "bad_message"),
+                ({"display": {"w": 0, "h": 0}}, "bad_message")):
             assert (await client.post(expect=400, **fields))["error"] == code, fields
         for body in (b"not json", b"[]", b"{}"):
             async with client.http.post("/downloads", data=body) as answer:
@@ -562,6 +573,19 @@ def test_stopping_the_server_ends_a_render_and_a_transfer(tmp_path, library, mon
 
     serve(tmp_path, library, scenario)
     assert stopped == [[]]
+
+
+# Bugs caught: 0, False positives: 0
+def test_deleting_a_download_ends_its_transfer(tmp_path, library):
+    async def scenario(client):
+        job = await client.ends((await client.post())["id"])
+        answer = await client.http.get(f"/downloads/{job['id']}/file")  # more than buffers hold
+        await client.delete(job["id"])
+        with pytest.raises(aiohttp.ClientError):
+            await answer.read()
+        await client.no_files()
+
+    serve(tmp_path, library, scenario)
 
 
 # Bugs caught: 0, False positives: 0
@@ -666,12 +690,15 @@ def test_an_mp4_keeps_its_text_subtitles(tmp_path):
 
 
 # Bugs caught: 0, False positives: 0
-def test_a_transport_stream_starts_at_zero(tmp_path):
-    """It starts at any clock; a file's duration counts from zero."""
+@pytest.mark.parametrize("name", ["film.ts", "film.mkv"])
+def test_a_source_that_starts_late_starts_at_zero(tmp_path, name):
+    """A transport stream starts at any clock; a file's duration counts from zero."""
     library, fetched = tmp_path / "library", tmp_path / "fetched.mkv"
     library.mkdir()
-    with av.open(str(library / "film.ts"), "w", format="mpegts",
-                 container_options={"output_ts_offset": "5000"}) as out:
+    with av.open(str(library / name), "w", container_options={"output_ts_offset": "5000"}) as out:
+        if name.endswith(".mkv"):
+            out.set_chapters([{"id": 1, "start": 5001, "end": 5002, "time_base": Fraction(1, 1),
+                               "metadata": {"title": "Second half"}}])
         video = out.add_stream("libx264", rate=FPS)
         video.width, video.height, video.pix_fmt = 128, 96, "yuv420p"
         for index in range(48):
@@ -681,7 +708,7 @@ def test_a_transport_stream_starts_at_zero(tmp_path):
         out.mux(video.encode(None))
 
     async def scenario(client):
-        job = await client.ends((await client.post("film.ts"))["id"])
+        job = await client.ends((await client.post(name))["id"])
         assert job["state"] == "ready", job
         fetched.write_bytes((await client.bytes(job["id"]))[2])
 
@@ -690,6 +717,59 @@ def test_a_transport_stream_starts_at_zero(tmp_path):
     assert pts[0] == 0 and len(pts) == 48
     with av.open(str(fetched)) as container:
         assert container.duration / av.time_base < 3
+        assert [chapter["start"] * chapter["time_base"] for chapter in container.chapters()] == (
+            [1] if name.endswith(".mkv") else [])
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_track_that_matroska_cannot_hold_is_left_out_and_named(tmp_path):
+    library, fetched = tmp_path / "library", tmp_path / "fetched.mkv"
+    library.mkdir()
+    with av.open(str(library / "old.mov"), "w") as out:
+        video = out.add_stream("libx264", rate=FPS)
+        video.width, video.height, video.pix_fmt = 64, 64, "yuv420p"
+        audio = out.add_stream("adpcm_ima_qt", rate=48000)
+        audio.layout = "mono"
+        for index in range(FPS):
+            frame = av.VideoFrame.from_ndarray(np.zeros((64, 64, 3), np.uint8), format="rgb24")
+            frame.pts, frame.time_base = index, Fraction(1, FPS)
+            out.mux(video.encode(frame.reformat(format="yuv420p")))
+        for index in range(8):
+            sound = av.AudioFrame.from_ndarray(
+                np.zeros((1, 1024), np.int16), format="s16p", layout="mono")
+            sound.sample_rate, sound.pts, sound.time_base = 48000, index * 1024, Fraction(1, 48000)
+            out.mux(audio.encode(sound))
+        out.mux(video.encode(None))
+        out.mux(audio.encode(None))
+
+    async def scenario(client):
+        job = await client.ends((await client.post("old.mov"))["id"])
+        assert job["state"] == "ready", job
+        assert "adpcm_ima_qt" in job["message"]
+        fetched.write_bytes((await client.bytes(job["id"]))[2])
+
+    serve(tmp_path, library, scenario)
+    assert len(_video_pts(fetched)) == FPS
+    with av.open(str(fetched)) as container:
+        assert [stream.type for stream in container.streams] == ["video"]
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_download_leaves_playback_the_fonts_of_the_video(tmp_path):
+    """Both read a source's attachments through one cache."""
+    library = tmp_path / "library"
+    library.mkdir()
+    _make_film(library / "film.mkv", bitmap_subtitles=False)  # playback muxes no others
+
+    async def scenario(client):
+        assert (await client.ends((await client.post("film.mkv"))["id"]))["state"] == "ready"
+        track = AuxiliaryTrack(str(library / "film.mkv"))
+        try:
+            assert [font.data for font in track.attachments] == [FONT]
+        finally:
+            track.close()
+
+    serve(tmp_path, library, scenario)
 
 
 # Bugs caught: 0, False positives: 0

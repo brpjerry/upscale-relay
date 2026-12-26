@@ -415,9 +415,10 @@ class AuxiliaryTrack:
         # Non-contiguous [start, end) spans indexed by bounded seek lookbacks.
         self._index_windows: list[tuple[float, float]] = []
         self.subtitle_index_progress: tuple[float, float] | None = None
-        # A file read once has them embedded from the source by the pipeline.
-        raw_attachments = list(self._container.streams.attachments) if seekable else []
-        self.attachments = self._cached_attachment_info(path, raw_attachments)
+        self.attachments: tuple[AttachmentInfo, ...] = ()
+        if seekable:  # the pipeline copies them into a file from the source itself
+            self.attachments = self._cached_attachment_info(
+                path, list(self._container.streams.attachments))
         self.attachment_bytes = sum(attachment.size for attachment in self.attachments)
         self._lock = threading.Lock()
         # Iterator invalidation must never wait for a potentially slow native

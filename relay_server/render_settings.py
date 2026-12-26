@@ -70,6 +70,8 @@ class RenderSettings:
                 display = int(display["w"]), int(display["h"])
             except (TypeError, KeyError, ValueError, OverflowError):
                 raise RequestError("bad_message", "invalid display") from None
+            if min(display) < 2:  # the smallest 4:2:0 picture
+                raise RequestError("bad_message", "invalid display")
         fit_mode = msg.get("fit_mode", "fit")
         if fit_mode not in ("fit", "cover"):
             raise RequestError("bad_message", "invalid fit_mode")

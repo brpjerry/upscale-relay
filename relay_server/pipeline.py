@@ -1124,17 +1124,23 @@ class Pipeline:
             options["g"] = str(min(
                 int(options["g"]), max(1, round(rate * FILE_KEYFRAME_INTERVAL_S))))
         container_options = {"max_interleave_delta": str(FILE_MAX_INTERLEAVE_DELTA_US)}
+        chapters = source.chapters()
         if source.start_time and source.start_time > 0:
             # A transport stream starts anywhere; a player counts a file's
-            # duration from zero. Chapters move along.
-            container_options["output_ts_offset"] = f"{-source.start_time / av.time_base:.6f}"
+            # duration from zero. The muxer moves the packets, not the chapters.
+            start_s = source.start_time / av.time_base
+            container_options["output_ts_offset"] = f"{-start_s:.6f}"
+            for chapter in chapters:
+                moved = round(start_s / float(chapter["time_base"]))
+                for edge in ("start", "end"):
+                    chapter[edge] = max(0, chapter[edge] - moved)
         self._mux = av.open(
             self._output, mode="w", format="matroska",
             container_options=container_options, buffer_size=1024 * 1024,
         )
         if title := source.metadata.get("title"):
             self._mux.metadata["title"] = title
-        self._mux.set_chapters(source.chapters())
+        self._mux.set_chapters(chapters)
 
     # -- public API (called from asyncio thread) ------------------------------
 

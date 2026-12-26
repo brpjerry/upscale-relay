@@ -220,17 +220,17 @@ class Downloads:
         native close is the server's ``native_teardown_error`` by then."""
         self.running, self._stopping = False, True
         transfers = [task for job in self._jobs.values() for task in job.readers]
-        for check in self._checks:
-            check.cancel()
+        ended = [*self._checks, *([self._expiry] if self._expiry is not None else [])]
+        for task in ended:
+            task.cancel()
         for job in list(self._jobs.values()):
             self._drop(job)
         self._wake.set()
         if self._runner is not None:
             await self._runner  # its render ends within the pipeline's close timeout
-            self._expiry.cancel()
         if transfers:
             await asyncio.wait(transfers, timeout=5.0)
-        await asyncio.gather(*self._deletions, return_exceptions=True)
+        await asyncio.gather(*ended, *self._deletions, return_exceptions=True)
 
     async def _expire(self) -> None:
         while True:
@@ -267,7 +267,8 @@ class Downloads:
         try:
             path.unlink(missing_ok=True)
         except OSError as error:
-            log.warning("could not delete %s: %s", path, error)
+            log.warning("could not delete the file of download %s: %s",
+                        path.name[:8], error.strerror)
 
     def status(self) -> dict:
         """``GET /status`` ``downloads``: diagnostics. No job id, which would
@@ -338,6 +339,10 @@ class Downloads:
         track = auxiliary = pipeline = None
         teardown_error: BaseException | None = None
         try:
+            self._wait_for_space(job)  # before it takes the GPU
+            if job.stop.is_set():
+                raise _Stopped
+            job.message = None
             track = VideoTrack(str(job.source))
             auxiliary = AuxiliaryTrack(str(job.source), seekable=False)
             job.duration_s = track.duration_seconds()
@@ -392,13 +397,14 @@ class Downloads:
                 except BaseException as error:
                     self._unreleased.append(pipeline)
                     teardown_error = error
-            for owner in (job.output, auxiliary, track):
-                if owner is not None:
-                    owner.close()
             if teardown_error is not None:
+                # What survived may still write to the file, so that stays open.
                 raise _TeardownFailed(
                     "The server did not close this video cleanly and must be restarted"
                 ) from teardown_error
+            for owner in (job.output, auxiliary, track):
+                if owner is not None:
+                    owner.close()
 
     def _feed(self, job: Job, track: VideoTrack, auxiliary: AuxiliaryTrack,
               pipeline: Pipeline, message: str | None) -> None:

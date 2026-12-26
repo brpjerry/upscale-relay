@@ -771,7 +771,7 @@ the client may sleep, close or lose its network meanwhile. Pairing applies as to
 every route (§7.1).
 
 The result is a finished, indexed Matroska file: the upscaled video with the
-source's PTS (moved to start at zero for a source that starts later), the audio
+source's PTS (all moved to start at zero for a source that starts later), the audio
 and subtitle tracks, all fonts, the chapters and the title. Keyframes come at
 least every 4 s or so.
 

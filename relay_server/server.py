@@ -815,7 +815,10 @@ class RelayServer:
                 ([AUTO_MODEL_NAME] if self.auto else []) + list(self.models_info) + ["passthrough"]
             ),
             "sessions": [s.status() for s in unique.values()],
-            "downloads": self.downloads.status() if self.downloads is not None else None,
+            "downloads": (
+                self.downloads.status()
+                if self.downloads is not None and self.downloads.running else None
+            ),
         })
 
     async def handle_library(self, request: web.Request) -> web.Response:
