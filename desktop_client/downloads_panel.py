@@ -234,15 +234,15 @@ class DownloadsPanel(QWidget):
     def _show_placeholder(self) -> None:
         empty = bool(self._message) or not self.model.rowCount()
         self.placeholder.setText(self._message or (
-            "No downloads yet.\n\nRight-click a video in the Server tab and choose Download upscaled. "
-            "It then plays here without the server."))
+            "No downloads yet.\n\nRight-click a video in the Server tab and choose Download upscaled, "
+            "if your server offers it. The video then plays here without the server."))
         self.placeholder.setVisible(empty)
         self.tree.setVisible(not empty)
 
     def refresh(self, downloads: list[Download], name_of: Callable[[str], str],
                 watched: Callable[[Download], str | None]) -> None:
-        """Rows are kept and only their changed values set, so the selection
-        and the scroll position stay."""
+        """Only what changed is set, so the selection and the scroll position
+        stay; another order builds the rows again and keeps the selection."""
         ids = [download.id for download in downloads]
         if [self.model.item(row).data(ID_ROLE) for row in range(self.model.rowCount())] != ids:
             selected = self.tree.currentIndex().data(ID_ROLE)

@@ -32,7 +32,7 @@ class DesktopOptions:
                 object.__setattr__(self, "input_conf_path", root / "input.conf")
             if self.log_root is None:
                 object.__setattr__(self, "log_root", root / "logs")
-            if self.lock_root is None:
+            if self.lock_root is None and self.settings_scope:  # else the list is the user's own
                 object.__setattr__(self, "lock_root", root)
         if self.discovery is None:
             object.__setattr__(self, "discovery", not (self.headless or self.settings_scope))

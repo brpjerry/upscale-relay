@@ -1,10 +1,11 @@
 """The Downloads tab and the player around it, without a real server."""
 import asyncio
 from pathlib import Path
+import shutil
 
 import pytest
 pytest.importorskip("PySide6")
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox
 
@@ -153,7 +154,7 @@ def test_a_finished_video_plays_without_a_server_and_shares_its_progress(player,
 
 
 # Bugs caught: 0, False positives: 0
-@pytest.mark.parametrize("ended_by", ["the end of the video", "disconnecting"])
+@pytest.mark.parametrize("ended_by", ["the end of the video", "disconnecting", "a connection"])
 def test_a_slow_reconnect_does_not_hold_up_a_playing_download(player, tmp_path, ended_by):
     file = video(tmp_path / "Videos" / "01.mkv", seconds=30)
 
@@ -177,6 +178,12 @@ def test_a_slow_reconnect_does_not_hold_up_a_playing_download(player, tmp_path, 
         assert player._position_s == 20.0
         await player._seek_to_seconds(25.0)
         assert player.player.local_seek == 25.0
+        assert "reconnecting" in player.statusBar().currentMessage()
+        if ended_by == "a connection":
+            await player._adopt_connected_client(Client(), CAPS)
+            assert "reconnecting" not in player.statusBar().currentMessage()
+            await player.downloads.close()
+            return
         if ended_by == "disconnecting":
             await run_slot(player.on_connect)
             assert player.client is None and player._playing_download is item
@@ -203,12 +210,19 @@ def test_an_hdr_download_plays_as_hdr(player, tmp_path):
 
 # Bugs caught: 0, False positives: 0
 def test_a_missing_file_says_so_and_plays_nothing(player, tmp_path):
+    file = video(tmp_path / "elsewhere" / "01.mkv")
+
     async def scenario():
         item = finished(player, "Show/01.mkv", tmp_path / "Videos" / "gone.mkv")
         await run_slot(player.on_download_activated, item.id)
         assert len(player.shown_errors) == 1 and "gone.mkv" in player.shown_errors[0][1]
         assert player._session_source is None and not player.stop_btn.isEnabled()
         assert item.status == "File not found"
+        # Back again, with the drive it is on: it plays and says so.
+        Path(item.file).parent.mkdir()
+        shutil.copy(file, item.file)
+        await run_slot(player.on_download_activated, item.id)
+        assert player._playing_download is item and item.status != "File not found"
         await player.downloads.close()
     asyncio.run(scenario())
 
@@ -320,6 +334,7 @@ def test_a_file_that_cannot_be_deleted_stays_in_the_list(player, tmp_path):
 def test_a_second_player_window_leaves_the_downloads_to_the_first(monkeypatch, tmp_path):
     QApplication.instance() or QApplication([])
     monkeypatch.setattr(main_window, "PlayerView", FakePlayer)
+    QSettings("upscale-relay", "test-two-players").clear()
     options = DesktopOptions(headless=True, settings_scope="test-two-players", log_root=tmp_path / "logs",
                              lock_root=tmp_path)
     first, second = main_window.MainWindow(options=options), main_window.MainWindow(options=options)
@@ -330,9 +345,15 @@ def test_a_second_player_window_leaves_the_downloads_to_the_first(monkeypatch, t
         async def scenario():
             await second._adopt_connected_client(Client(), CAPS)
             assert "Download upscaled" not in menu_of(second, "server_file", "Show/01.mkv")
+            # The second one is connected where the server is now.
+            client = Client()
+            client.host = "new-address"
+            await second._adopt_connected_client(client, CAPS)
+            item = finished(first, "Show/01.mkv", tmp_path / "01.mkv")
+            first.downloads._save()
             await first._close_downloads()
             second._feature_tick()
-            assert second.downloads is not None
+            assert [(kept.id, kept.host) for kept in second.downloads.items] == [(item.id, "new-address")]
             assert "Download upscaled" in menu_of(second, "server_file", "Show/01.mkv")
             await second._close_downloads()
         asyncio.run(scenario())
@@ -364,14 +385,33 @@ def test_the_chosen_tab_survives_a_library_that_loads_meanwhile(player):
 
 
 # Bugs caught: 0, False positives: 0
+def test_the_downloads_tab_is_there_again_in_the_next_run(player):
+    async def choose():
+        player.browser_panel.setCurrentWidget(player.downloads_panel)
+        await player.downloads.check_files()
+
+    asyncio.run(choose())
+    player.settings._qs.sync()
+    following = main_window.MainWindow(options=player.options)
+    try:
+        assert following.browser_panel.currentWidget() is following.downloads_panel
+        asyncio.run(following._adopt_connected_client(Client(), CAPS))
+        assert following.browser_panel.currentWidget() is following.downloads_panel
+    finally:
+        following.client = None
+        following.close()
+
+
+# Bugs caught: 0, False positives: 0
 def test_the_folder_setting_takes_full_paths_and_goes_back_to_the_default(player, tmp_path):
     default = Path(player.settings.downloads_dir)
     player.downloads_dir_edit.setText(str(tmp_path / "Elsewhere"))
     player.downloads_dir_edit.editingFinished.emit()
     assert player.settings.downloads_dir == str(tmp_path / "Elsewhere")
-    player.downloads_dir_edit.setText("relative/folder")
-    player.downloads_dir_edit.editingFinished.emit()
-    assert player.settings.downloads_dir == str(tmp_path / "Elsewhere") == player.downloads_dir_edit.text()
+    for wrong in ("relative/folder", "~nobody-by-this-name/Videos"):
+        player.downloads_dir_edit.setText(wrong)
+        player.downloads_dir_edit.editingFinished.emit()
+        assert player.settings.downloads_dir == str(tmp_path / "Elsewhere") == player.downloads_dir_edit.text()
     player.downloads_dir_edit.setText("")
     player.downloads_dir_edit.editingFinished.emit()
     assert Path(player.settings.downloads_dir).name == "Upscale Relay" != default.name

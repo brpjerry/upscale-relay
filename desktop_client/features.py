@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict
+import os
 from pathlib import Path, PurePosixPath
 import time
 
@@ -504,6 +505,8 @@ class DesktopFeatures:
         self.downloads = DownloadManager(
             self.settings._qs, lambda host, port: self.credentials.get(host, port),
             self._show_downloads, self.client_log.record)
+        if self.client is not None:
+            self.downloads.server_seen(self.client.host, self.client.port, self._server_caps.get("server_id"))
         self.downloads_panel.show_message("")
         self._show_downloads()
         if getattr(self, "_services_started", False):
@@ -513,7 +516,7 @@ class DesktopFeatures:
         if self.downloads is None:
             return
         # Unfinished ones first, as they were asked for; then the videos, in
-        # the order chosen for the libraries.
+        # the order chosen for the libraries (copies of one, as asked for).
         def order(item):
             if item.state != "done":
                 return 0, 0, "", item.added
@@ -538,8 +541,8 @@ class DesktopFeatures:
 
     def _retry_download(self, id_):
         item = self.downloads.get(id_) if self.downloads else None
-        if item is not None:
-            self.downloads.retry(item)
+        if item is not None and not self.downloads.retry(item):
+            self.statusBar().showMessage(f"Already downloading {item.name}", 5000)
 
     def _mark_download(self, id_, watched):
         item = self.downloads.get(id_) if self.downloads else None
@@ -552,12 +555,12 @@ class DesktopFeatures:
         item = self.downloads.get(id_) if self.downloads else None
         if item is None:
             return
-        if item.state != "done" or item.live.missing:
+        if item.state != "done":
             self.on_remove_download(id_)
             return
         # Never exec(): a nested event loop re-enters asyncio tasks.
         box = QMessageBox(QMessageBox.Question, "Delete download",
-                          f"Delete this video from your computer?\n\n{item.name}", QMessageBox.Cancel, self)
+                          f"Delete this video from your computer?\n\n{item.file}", QMessageBox.Cancel, self)
         box.setTextFormat(Qt.PlainText)
         delete = box.addButton("Delete", QMessageBox.DestructiveRole)
         delete.clicked.connect(lambda: self.on_remove_download(id_))
@@ -590,11 +593,12 @@ class DesktopFeatures:
         except OSError as err:
             self._error("Could not open the folder", str(err))
             return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            self._error("Could not open the folder", str(folder))
 
     def _set_downloads_dir(self, text):
         """For new downloads; one under way stays where it began."""
-        folder = Path(text.strip()).expanduser() if text.strip() else None
+        folder = Path(os.path.expanduser(text.strip())) if text.strip() else None
         if folder is not None and not folder.is_absolute():
             self.statusBar().showMessage(f"not a full path: {text}", 5000)
         elif str(folder or "") != self.settings.downloads_dir:

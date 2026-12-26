@@ -123,6 +123,7 @@ _SERVER_CURSOR_ROLE = Qt.UserRole + 3
 _SERVER_PAGE_SIZE = 100
 _RECONNECT_DELAYS_S = (0.0, 2.0, 5.0)
 _RELEASE_WAIT_NOTE = "Waiting for the server to release the previous session…"
+_RECONNECTING_NOTE = "Connection to the server was lost; reconnecting…"
 _RESUMING_NOTE = "Lost the connection to the server; reconnecting while the buffer plays…"
 _REATTACHING_NOTE = "Lost the video connection. Reconnecting…"
 # A replacement usually takes a moment: no message over the video before this.
@@ -2030,6 +2031,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self._update_idle_guidance()
         if self._session_source is None:
             self.statusBar().showMessage("Choose a video from the file browser.")
+        elif self.statusBar().currentMessage() == _RECONNECTING_NOTE:
+            self.statusBar().showMessage("Reconnected to the server", 4000)
         if caps.get("library"):
             self._ensure_server_tab()
             # Connecting runs as a playback transition, which starting a video
@@ -2359,7 +2362,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
     async def _replace_lost_client(self, lost) -> None:
         if lost is not self.client:
             return
-        self.statusBar().showMessage("Connection to the server was lost; reconnecting…")
+        self.statusBar().showMessage(_RECONNECTING_NOTE)
         refused = False
         # After a resume the network can take a moment to come back.
         for delay in _RECONNECT_DELAYS_S:
@@ -2892,6 +2895,9 @@ class MainWindow(DesktopFeatures, QMainWindow):
             self._error("Could not play the video", f"{item.file}\n{err}")
             await self._stop_session()
             return
+        if item.live.missing:  # its drive is back
+            item.live.missing = False
+            self._show_downloads()
         await self._teardown_session()
         entry = self.history.entries.get(item.history_key)
         position = entry.resume if entry else 0.0
