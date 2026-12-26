@@ -91,8 +91,11 @@ class Job:
         self.path = path
         self.settings = settings
         self.file = directory / f"{self.id}.mkv"
-        self.source: Path | None = None  # set once the library has it
-        self.checked = asyncio.Event()  # ... or has not
+        self.source: Path | None = None
+        # Has the library this video? Every POST with this request_id waits for
+        # the one answer: a source, or why not (status, code, message).
+        self.checked = asyncio.Event()
+        self.refusal = (503, "downloads_unavailable", "the server is shutting down")
         self.state = "queued"
         self.message: str | None = None
         self.error: str | None = None
@@ -175,6 +178,7 @@ class Downloads:
         self.directory = Path(directory).expanduser()
         self._jobs: dict[str, Job] = {}  # in the order they were posted
         self._wake = asyncio.Event()
+        self._checks: set[asyncio.Task] = set()
         self._deletions: set[asyncio.Task] = set()
         self._runner: asyncio.Task | None = None
         self._expiry: asyncio.Task | None = None
@@ -216,6 +220,8 @@ class Downloads:
         native close is the server's ``native_teardown_error`` by then."""
         self.running, self._stopping = False, True
         transfers = [task for job in self._jobs.values() for task in job.readers]
+        for check in self._checks:
+            check.cancel()
         for job in list(self._jobs.values()):
             self._drop(job)
         self._wake.set()
@@ -467,22 +473,32 @@ class Downloads:
             return _error(400, error.code, str(error))
         job = Job(body["path"], settings, self.directory, request_id)
         self._jobs[job.id] = job
+        # Its own task: this request may end before the others that wait for it.
+        check = asyncio.create_task(self._check(job, request.remote))
+        self._checks.add(check)
+        check.add_done_callback(self._checks.discard)
+        await job.checked.wait()
+        return self._answer(job, 201)
+
+    async def _check(self, job: Job, client: str | None) -> None:
+        """Look the video up, which takes a while on a slow share, and queue it."""
         try:
-            job.source = await asyncio.to_thread(server.library.resolve_file, job.path)
+            source = await asyncio.to_thread(self._server.library.resolve_file, job.path)
         except (LibraryPathError, OSError, ValueError) as error:  # ValueError: a NUL in it
             log.info("download refused: %s", error)
+            job.refusal = (404, "not_found", "not a playable library file")
+        else:
+            job.source = source
+            self._server.note_download(job.path, client)
+            self._wake.set()
         finally:
             if job.source is None:
                 self._drop(job)
             job.checked.set()
-        if job.source is not None:
-            server.note_download(job.path, request.remote)
-            self._wake.set()
-        return self._answer(job, 201)
 
     def _answer(self, job: Job, status: int) -> web.Response:
         if job.source is None:
-            return _error(404, "not_found", "not a playable library file")
+            return _error(*job.refusal)
         wire = job.to_wire()
         if job.state == "queued" and self._server.native_teardown_error is not None:
             wire["message"] = "Waiting for the server to be restarted"
@@ -498,7 +514,6 @@ class Downloads:
         job = self._find(request)
         if job is None:
             return _error(404, "unknown_download", "no such download")
-        await job.checked.wait()
         return self._answer(job, 200)
 
     async def handle_delete(self, request: web.Request) -> web.Response:

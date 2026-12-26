@@ -31,13 +31,20 @@ change, playing a video before its download has finished, a queue UI on the serv
 state) that was posted with the same `request_id`, it answers 200 with that job and starts nothing. Clients
 save it before they post, keep it when they repeat a POST whose answer they did not get, and choose a new one
 after `unknown_download`, after `failed`, and on Retry.
-Errors: `{"error": code, "message": str}` with the `open_session` codes; 400 for a bad request, 404 for a
-path that is not a playable library file, 503 `server_restart_required`.
+Errors: `{"error": code, "message": str}`. A client decides by the HTTP status and shows `message`.
+- Final: 400 `bad_message`, `unknown_model`, `unknown_tier`, `unknown_resize_algorithm`; 404 `not_found` (not
+  a playable library file).
+- Worth repeating later with the same `request_id`: 429 `too_many_downloads` (200 jobs held), 503
+  `server_restart_required`, 503 `downloads_unavailable` (no usable downloads folder, or shutting down).
+- A repeat that arrives while the first POST with its `request_id` is still being checked waits for that check
+  and gets the same outcome: 200 with the job, or the first one's error.
 
 `GET /downloads/{id}`: 200 job, 404 `unknown_download`.
 `GET /downloads/{id}/file`: the bytes that exist now, also while the job renders.
 - With `Range: bytes=N-` or `N-M`: 206 with what exists of the range at that moment. `Content-Range` ends in
-  `/*` until the job is ready, then in `/<size>`. 416 when nothing exists at N yet.
+  `/*` until the job is ready, then in `/<size>`. 416 `range_not_satisfiable` when nothing exists at N yet,
+  and for `bytes=-N` before the job is ready. 400 `bad_message` for a malformed Range.
+- The server cuts the connection when it drops the job during a transfer. A short body means: poll again.
 - Without Range: 200 with the whole file once ready, 409 `not_ready` before.
 - No ETag or If-Range: the job id in the URL names one file for good.
 `DELETE /downloads/{id}`: 204, cancels a render or deletes the file; also 204 for an unknown id. Clients
@@ -48,7 +55,7 @@ Job:
 { "id": str (32 hex, unguessable), "path": str, "file_name": str ("<source stem>.mkv"),
   "state": "queued" | "rendering" | "ready" | "failed",
   "progress": float 0..1 | null, "fps": float | null, "eta_s": float | null,
-  "message": str | null,        // e.g. first-use engine build
+  "message": str | null,        // to show in any state: engine build, waiting for disk space, a track left out
   "available": int,             // bytes that can be fetched now; only grows
   "size": int | null,           // final size in bytes, once ready
   "head_size": int | null,      // once ready: the first head_size bytes were rewritten at the end

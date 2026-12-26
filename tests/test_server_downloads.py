@@ -15,7 +15,8 @@ import numpy as np
 import pytest
 
 from ports import free_port_pair
-from relay_server import downloads as downloads_module, pipeline as pipeline_module
+from relay_server import downloads as downloads_module
+from relay_server.library import LibraryPathError
 from relay_server.pipeline import FILE_KEYFRAME_INTERVAL_S, GrowingFile, Pipeline, PipelineCloseError
 from relay_server.server import RelayServer
 from upscale_cli import encode as encode_module
@@ -430,6 +431,76 @@ def test_a_repeated_request_is_one_download(tmp_path, library):
             assert (await client.post(expect=400, request_id=malformed))["error"] == "bad_message"
 
     serve(tmp_path, library, scenario)
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("path, repeat, error", [
+    ("Shows/One.mkv", 200, None), ("Shows/None.mkv", 404, "not_found")])
+def test_a_repeat_waits_for_the_check_that_the_first_request_started(
+        tmp_path, library, path, repeat, error):
+    """Even when the client that sent the first one has left by then."""
+    entered, release, lookups = threading.Event(), threading.Event(), []
+
+    async def scenario(client):
+        look_up = client.server.library.resolve_file
+
+        def slow(name):  # as on a network share
+            lookups.append(name)
+            entered.set()
+            assert release.wait(30)
+            return look_up(name)
+
+        client.server.library.resolve_file = slow
+        body = {"path": path, "request_id": secrets.token_hex(16), **SETTINGS}
+
+        async def post():
+            async with client.http.post("/downloads", json=body) as answer:
+                return answer.status, await answer.json()
+
+        first = asyncio.create_task(post())
+        assert await asyncio.to_thread(entered.wait, 10)
+        second = asyncio.create_task(post())
+        first.cancel()  # closes its connection
+        await asyncio.wait([first])
+        done, _pending = await asyncio.wait([second], timeout=0.3)
+        assert not done  # no answer of its own
+        release.set()
+        status, answer = await second
+        assert (status, answer["error"]) == (repeat, error)
+        assert lookups == [path]
+        if error is None:
+            assert (await client.ends(answer["id"]))["state"] == "ready"
+
+    serve(tmp_path, library, scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_check_that_a_stop_cuts_short_is_no_final_answer(tmp_path, library):
+    """Clients give up on a 404 and repeat a 503."""
+    entered, release, answers = threading.Event(), threading.Event(), []
+
+    async def scenario(client):
+        def slow(_name):
+            entered.set()
+            release.wait(30)
+            raise LibraryPathError("the share is gone")
+
+        client.server.library.resolve_file = slow
+        body = {"path": "Shows/One.mkv", "request_id": secrets.token_hex(16), **SETTINGS}
+
+        async def post():
+            async with client.http.post("/downloads", json=body) as answer:
+                answers.append((answer.status, (await answer.json())["error"]))
+
+        posts = [asyncio.create_task(post()) for _ in range(2)]
+        assert await asyncio.to_thread(entered.wait, 10)
+        await asyncio.sleep(0.1)
+        await client.server.downloads.stop()
+        await asyncio.wait(posts, timeout=10)
+        release.set()
+
+    serve(tmp_path, library, scenario)
+    assert answers == [(503, "downloads_unavailable")] * 2
 
 
 # Bugs caught: 0, False positives: 0
