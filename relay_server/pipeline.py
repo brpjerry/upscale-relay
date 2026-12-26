@@ -969,6 +969,7 @@ class Pipeline:
                 spare.close()
             proc = self._spawn_mapper(mapping)
         self._mapper_proc = proc
+        proc.needs_every_frame = self._output is not None
         proc.start(
             on_frame=lambda frame: self._put_decoded(frame, epoch),
             on_item=lambda item: self._safe_put(self._q_dec, item),

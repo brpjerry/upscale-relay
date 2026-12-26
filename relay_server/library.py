@@ -135,6 +135,14 @@ class MediaLibrary:
             raise LibraryPathError("not a playable library file")
         return candidate
 
+    def check_reachable(self, relative: str) -> None:
+        """OSError when the root that ``relative`` lies in cannot be read now.
+        ``resolve_file`` finds no file on a share that is offline, nor on an
+        unmounted one, whose mount point is empty."""
+        entry, _parts = self._physical_parts(relative)
+        if next(entry.path.iterdir(), None) is None:
+            raise OSError(f"library folder {entry.name} is empty")
+
     def resolve_directory(self, relative: str) -> Path:
         """Resolve an API-relative directory; ``""`` is valid for one root."""
         entry, parts = self._physical_parts(relative, allow_root=True)

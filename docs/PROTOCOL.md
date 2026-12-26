@@ -772,8 +772,8 @@ every route (§7.1).
 
 The result is a finished, indexed Matroska file: the upscaled video with the
 source's PTS (all moved to start at zero for a source that starts later), the audio
-and subtitle tracks, all fonts, the chapters and the title. Keyframes come at
-least every 4 s or so.
+and subtitle tracks, all fonts, the chapters and the title. Keyframes are at most
+about 4 s apart at the source's average frame rate.
 
 | Request | Answer |
 |---|---|
@@ -804,7 +804,7 @@ one after `unknown_download` or `failed`.
 | 400 | `bad_message`, `unknown_model`, `unknown_tier`, `unknown_resize_algorithm` | final |
 | 404 | `not_found`: `path` is not a playable library file | final |
 | 429 | `too_many_downloads`: the server holds 200 jobs | repeat later, with the same `request_id` |
-| 503 | `server_restart_required` (§1.1); `downloads_unavailable`: the server cannot use its folder, or is shutting down | repeat later, with the same `request_id` |
+| 503 | `server_restart_required` (§1.1); `downloads_unavailable`: the server cannot use its folder or read the library now, or is shutting down | repeat later, with the same `request_id` |
 
 **The job:**
 

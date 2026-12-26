@@ -86,11 +86,12 @@ speed and also while someone watches: both then share the GPU.
 
 The file waits in `~/.cache/upscale-relay/downloads` (`$XDG_CACHE_HOME`; on Windows
 beside the instance lock) until the client has it and deletes it here.
-`relay-server --downloads-dir FOLDER` puts it elsewhere. **The size follows the
+`relay-server --downloads-dir FOLDER` puts it elsewhere, but not inside a library
+folder: downloads are off then, and the log says so. **The size follows the
 quality level:** the lossless ones and the lowest QP numbers can take tens of
 gigabytes for an episode in 4K, so choose a disk with room for a few of them.
-The server keeps 2 GiB of the disk free. Below that, a render waits while a
-finished file is still to be fetched, and fails when there is none.
+With less than about 2 GiB of the disk free, a render waits while a finished
+file is still to be fetched, and fails when there is none.
 
 A finished file that nobody asks for goes after 48 hours, and every start of the
 server deletes what the last run left. It deletes only files with names of its

@@ -48,6 +48,9 @@ _EXPIRY_CHECK_S = 600.0
 # Renders leave this much of the disk free.
 MIN_FREE_BYTES = 2 * 1024 ** 3
 _SPACE_CHECK_S = 2.0
+# How long the space of the last fetched file may take to show: it is deleted
+# in a thread, and Btrfs counts it as free only with its next commit (30 s).
+_SPACE_GRACE_S = 60.0
 # More jobs than anyone queues by hand; a client gone wrong stops here.
 MAX_JOBS = 200
 _READ_BYTES = 1024 * 1024
@@ -165,6 +168,11 @@ class Job:
         }
 
 
+def _without_id(job: Job, text: str) -> str:
+    """For a log: an OSError names the file, and so the whole job id."""
+    return text.replace(job.id, job.id[:8])
+
+
 def _error(status: int, code: str, message: str) -> web.Response:
     return web.json_response({"error": code, "message": message}, status=status)
 
@@ -202,12 +210,16 @@ class Downloads:
         except OSError as error:
             log.warning("downloads are off: cannot use %s: %s", self.directory, error)
             return
-        self.running = True
+        self.running, self._stopping = True, False
         self._runner = asyncio.create_task(self._run())
         self._expiry = asyncio.create_task(self._expire())
 
     def _clear_directory(self) -> None:
         """Jobs do not survive a restart, and their files are of no use then."""
+        directory = self.directory.resolve()
+        if any(directory.is_relative_to(root) for root in self._server.library.roots):
+            # Everyone who may browse would see the files, named by their ids.
+            raise PermissionError("it is inside a library folder")
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         for path in self.directory.iterdir():
             if _OWN_FILE.fullmatch(path.name):
@@ -225,6 +237,7 @@ class Downloads:
             task.cancel()
         for job in list(self._jobs.values()):
             self._drop(job)
+            job.checked.set()  # a check canceled before its first step does not
         self._wake.set()
         if self._runner is not None:
             await self._runner  # its render ends within the pipeline's close timeout
@@ -295,9 +308,10 @@ class Downloads:
 
     async def _run(self) -> None:
         while not self._stopping:
-            job = next((job for job in self._jobs.values()
-                        if job.state == "queued" and job.source is not None), None)
-            if job is None or self._server.native_teardown_error is not None:
+            # In the order they were posted: the first may still be looked up.
+            job = next((job for job in self._jobs.values() if job.state == "queued"), None)
+            if (job is None or job.source is None
+                    or self._server.native_teardown_error is not None):
                 self._wake.clear()
                 await self._wake.wait()
                 continue
@@ -314,7 +328,8 @@ class Downloads:
             job.state = "failed"
             log.info("download %s: canceled", job.id[:8])
         except Exception as error:
-            job.state, job.error = "failed", str(error) or repr(error)
+            job.state = "failed"
+            job.error = _without_id(job, str(error) or repr(error))
             if isinstance(error, _TeardownFailed):
                 self._server.latch_teardown_error(f"download-{job.id[:8]}", error.__cause__)
             elif not isinstance(error, _Failed):
@@ -339,6 +354,8 @@ class Downloads:
         track = auxiliary = pipeline = None
         teardown_error: BaseException | None = None
         try:
+            # Again: it is in a cache, which people empty.
+            self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
             self._wait_for_space(job)  # before it takes the GPU
             if job.stop.is_set():
                 raise _Stopped
@@ -427,13 +444,18 @@ class Downloads:
         while not job.finished.wait(0.1):
             if job.stop.is_set():
                 raise _Failed(job.problem or "canceled")
+        if job.problem:  # what failed did not keep the rest from ending
+            raise _Failed(job.problem)
 
     def _wait_for_space(self, job: Job) -> None:
         """Hold the render while the disk is nearly full and a finished file is
         still to be fetched, which makes room; give up when none is."""
+        give_up_at = time.monotonic() + _SPACE_GRACE_S
         while (not job.stop.is_set()
                and shutil.disk_usage(self.directory).free < MIN_FREE_BYTES):
-            if not any(other.state == "ready" for other in list(self._jobs.values())):
+            if any(other.state == "ready" for other in list(self._jobs.values())):
+                give_up_at = time.monotonic() + _SPACE_GRACE_S
+            elif time.monotonic() > give_up_at:
                 raise _Failed("The server's disk is full")
             job.message = "Waiting for free disk space on the server"
             job.stop.wait(_SPACE_CHECK_S)
@@ -489,18 +511,29 @@ class Downloads:
     async def _check(self, job: Job, client: str | None) -> None:
         """Look the video up, which takes a while on a slow share, and queue it."""
         try:
-            source = await asyncio.to_thread(self._server.library.resolve_file, job.path)
-        except (LibraryPathError, OSError, ValueError) as error:  # ValueError: a NUL in it
+            source = await asyncio.to_thread(self._look_up, job.path)
+        except (LibraryPathError, ValueError) as error:  # ValueError: a NUL in it
             log.info("download refused: %s", error)
             job.refusal = (404, "not_found", "not a playable library file")
+        except OSError as error:
+            log.warning("download refused for now: %s", error)
+            job.refusal = (503, "downloads_unavailable", "the server cannot read the library now")
         else:
             job.source = source
             self._server.note_download(job.path, client)
-            self._wake.set()
         finally:
             if job.source is None:
                 self._drop(job)
             job.checked.set()
+            self._wake.set()
+
+    def _look_up(self, path: str) -> Path:
+        library = self._server.library
+        try:
+            return library.resolve_file(path)
+        except LibraryPathError:
+            library.check_reachable(path)  # clients give up on "not found"
+            raise
 
     def _answer(self, job: Job, status: int) -> web.Response:
         if job.source is None:
@@ -570,8 +603,12 @@ class Downloads:
             await self._send(request, response, job.file, start, end)
         except ConnectionError:
             pass  # the client left, or the job was deleted
+        except (FileNotFoundError, EOFError):
+            log.warning("download %s: someone deleted or cut its file", job.id[:8])
+            self._drop(job)  # the client finds it gone and posts it again
         except OSError as error:
-            log.warning("download %s: reading failed: %s", job.id[:8], error)
+            log.warning("download %s: reading failed: %s", job.id[:8],
+                        _without_id(job, str(error)))
             transport.abort()  # a short body must not look complete
         finally:
             del job.readers[asyncio.current_task()]
@@ -590,7 +627,7 @@ class Downloads:
             while left:
                 chunk = await asyncio.to_thread(file.read, min(left, _READ_BYTES))
                 if not chunk:
-                    raise OSError("the file is shorter than it was")
+                    raise EOFError
                 await response.write(chunk)
                 left -= len(chunk)
             await response.write_eof()

@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import io
 import secrets
+import sys
 import threading
 from fractions import Fraction
 from pathlib import Path
@@ -15,9 +17,10 @@ import numpy as np
 import pytest
 
 from ports import free_port_pair
-from test_display_mapping import _FakeMapper, _hdr10plus_file
+from test_display_mapping import _FakeMapper, _hdr10plus_file, cpu_mapper  # noqa: F401
 from relay_media import AuxiliaryTrack
 from relay_server import downloads as downloads_module
+from relay_server.downloads import default_downloads_dir
 from relay_server.library import LibraryPathError
 from relay_server.pipeline import FILE_KEYFRAME_INTERVAL_S, GrowingFile, Pipeline, PipelineCloseError
 from relay_server.server import RelayServer
@@ -356,12 +359,16 @@ def test_a_render_waits_for_room_that_a_finished_file_takes(tmp_path, library, m
         waiting = await client.until(second["id"], lambda job: "disk space" in (job["message"] or ""))
         assert waiting["state"] == "rendering"
         assert waiting["width"] is None  # it holds nothing of the GPU meanwhile
+        # Fetched. The room it makes shows a while later.
+        await client.delete(first["id"])
+        await asyncio.sleep(0.2)
+        assert (await client.job(second["id"]))["state"] == "rendering"
         monkeypatch.setattr(downloads_module, "MIN_FREE_BYTES", 0)
         assert (await client.ends(second["id"]))["state"] == "ready"
         # With nothing left to fetch there is nothing to wait for.
-        await client.delete(first["id"])
         await client.delete(second["id"])
         monkeypatch.setattr(downloads_module, "MIN_FREE_BYTES", 2 ** 62)
+        monkeypatch.setattr(downloads_module, "_SPACE_GRACE_S", 0.1)
         assert "disk is full" in (await client.ends((await client.post())["id"]))["error"]
 
     serve(tmp_path, library, scenario)
@@ -543,6 +550,90 @@ def test_only_library_videos_and_known_settings_are_accepted(tmp_path, library, 
 
 
 # Bugs caught: 0, False positives: 0
+def test_an_offline_share_is_no_final_answer(tmp_path, library):
+    async def scenario(client):
+        (library / "Shows").rename(tmp_path / "elsewhere")  # leaves a bare mount point
+        assert (await client.post(expect=503))["error"] == "downloads_unavailable"
+        (tmp_path / "elsewhere").rename(library / "Shows")
+        assert (await client.ends((await client.post())["id"]))["state"] == "ready"
+
+    serve(tmp_path, library, scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_downloads_render_in_the_order_they_were_posted(tmp_path, library):
+    """Also when the first is on a slow share and the next one is not."""
+    release = threading.Event()
+
+    async def scenario(client):
+        look_up = client.server.library.resolve_file
+
+        def slow_for_one(name):
+            assert name != "Shows/One.mkv" or release.wait(30)
+            return look_up(name)
+
+        client.server.library.resolve_file = slow_for_one
+        first = asyncio.create_task(client.post())
+        await asyncio.sleep(0.1)
+        second = await client.post("Shows/Two.mkv")
+        await asyncio.sleep(0.2)
+        assert (await client.job(second["id"]))["state"] == "queued"
+        release.set()
+        done = await client.ends(second["id"])
+        assert done["state"] == "ready"
+        assert (await client.job((await first)["id"]))["state"] == "ready"
+
+    serve(tmp_path, library, scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_only_so_many_downloads_wait(tmp_path, library, monkeypatch):
+    monkeypatch.setattr(downloads_module, "MAX_JOBS", 1)
+
+    async def scenario(client):
+        request_id = secrets.token_hex(16)
+        job = await client.post(request_id=request_id)
+        assert (await client.post("Shows/Two.mkv", expect=429))["error"] == "too_many_downloads"
+        assert (await client.post(expect=200, request_id=request_id))["id"] == job["id"]
+        await client.delete(job["id"])
+        await client.post("Shows/Two.mkv")
+
+    serve(tmp_path, library, scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_file_that_someone_deleted_is_an_unknown_download(tmp_path, library, caplog):
+    """So the client posts it again; a job that stays ready it would ask forever."""
+    async def scenario(client):
+        job = await client.ends((await client.post())["id"])
+        (client.server.downloads.directory / f"{job['id']}.mkv").unlink()
+        client.server.downloads.directory.rmdir()  # as a cleaner of caches does
+        with contextlib.suppress(aiohttp.ClientError):  # cut off, unless aiohttp asks again
+            assert (await client.bytes(job["id"], "0-"))[0] == 404
+        await client.job(job["id"], expect=404)
+        assert (await client.ends((await client.post())["id"]))["state"] == "ready"
+        assert job["id"][:8] in caplog.text and job["id"] not in caplog.text
+
+    with caplog.at_level("INFO"):
+        serve(tmp_path, library, scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_the_default_folder_is_the_users_cache(tmp_path, monkeypatch):
+    """A start clears it, so it must be nobody else's."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("UPSCALE_RELAY_LOCK_DIR", str(tmp_path / "state"))
+    assert default_downloads_dir() == tmp_path / "state" / "downloads"
+    monkeypatch.delenv("UPSCALE_RELAY_LOCK_DIR")
+    if sys.platform != "win32":
+        for value, cache in ((None, ".cache"), ("relative", ".cache"), (str(tmp_path / "xdg"), "xdg")):
+            monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+            if value is not None:
+                monkeypatch.setenv("XDG_CACHE_HOME", value)
+            assert default_downloads_dir() == tmp_path / cache / "upscale-relay" / "downloads"
+
+
+# Bugs caught: 0, False positives: 0
 def test_a_start_clears_only_what_a_server_left(tmp_path, library):
     folder = tmp_path / "cache"
     folder.mkdir()
@@ -642,6 +733,25 @@ def test_a_download_is_mapped_for_the_display_it_was_asked_for(tmp_path):
     with av.open(str(fetched)) as container:
         assert int(container.streams.video[0].codec_context.color_trc) == 1
     assert len(mapper.spawned) == 1  # and no spare for a seek
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_mapper_that_fails_at_the_end_fails_the_download(tmp_path, cpu_mapper, monkeypatch):  # noqa: F811
+    """Playback just ends there; a file would lack its last frames unnoticed."""
+    fails = "import subprocess, sys; subprocess.run(sys.argv[1:]); sys.exit(1)"
+    command = [sys.executable, "-c", fails, *cpu_mapper.base_command()]
+    monkeypatch.setattr(cpu_mapper, "base_command", lambda: command)
+    library = tmp_path / "library"
+    library.mkdir()
+    source = _hdr10plus_file(library, frames=24)
+
+    async def scenario(client):
+        job = await client.ends((await client.post(
+            source.name, high_bit_depth="hdr", display_target={"transfer": "sdr"}))["id"])
+        assert job["state"] == "failed" and "failed while finishing" in job["error"]
+        assert client.server.native_teardown_error is None
+
+    serve(tmp_path, library, scenario, display_mapper=cpu_mapper)
 
 
 _ASS_HEADER = (
@@ -790,5 +900,7 @@ def test_downloads_are_offered_only_with_a_folder_that_works(tmp_path, library):
     (tmp_path / "a-file").write_text("in the way")
     assert asyncio.run(offered(library_root=library, downloads_dir=tmp_path / "cache")) == (True, 201)
     assert asyncio.run(offered(library_root=library, downloads_dir=tmp_path / "a-file")) == (False, 503)
+    # Browsing the library would tell everyone the ids.
+    assert asyncio.run(offered(library_root=library, downloads_dir=library / "cache")) == (False, 503)
     assert asyncio.run(offered(library_root=library)) == (False, 404)
     assert asyncio.run(offered(downloads_dir=tmp_path / "cache")) == (False, 404)
