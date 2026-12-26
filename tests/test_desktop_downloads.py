@@ -265,7 +265,7 @@ def test_a_full_disk_fails_with_a_reason_and_retry_goes_on_with_the_same_job(box
                 await until(lambda: server.jobs)
                 server.job.finish()
                 await until(lambda: item.state == "failed")
-            assert "enough space" in item.status and str(box.folder) in item.status
+            assert "Disk full" in item.status and str(box.folder) in item.status
             assert server.jobs and item.part.stat().st_size == 700
             manager.retry(item)
             await until(lambda: item.state == "done")
@@ -343,8 +343,32 @@ def test_a_cut_transfer_goes_on_where_it_ended_without_a_word(box):
             server.cut_after = 10
             job.finish()
             await until(lambda: item.state == "done")
+            assert server.ranges[-2:] == [(job.id, 0, job.head - 1), (job.id, 10, job.head - 1)]
             assert Path(item.file).read_bytes() == job.content
             assert notes == {""} and item.posts == 1
+            await manager.close()
+    asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_large_beginning_shows_how_far_it_is_and_can_be_cancelled(box):
+    """A film's fonts are in it: 74 MB, seen with a real one."""
+    async def scenario():
+        async with DownloadsServer().running() as server:
+            manager = box.manager()
+            item = box.add(manager, server)
+            await until(lambda: server.jobs)
+            job = server.job
+            job.content, job.head = job.content * 20, 5_000_000
+            job.render(len(job.content))
+            await until(lambda: item.have == len(job.content) and item.live.call is None)
+            server.hold_after = 3_000_000
+            job.finish()
+            await until(lambda: item.status == "Finishing · 2 of 5 MB")  # it counts whole MiB
+            assert item.state == "active" and item.have == len(job.content)
+            await manager.remove(item)
+            await until(lambda: not server.jobs)
+            assert files(box.folder) == []
             await manager.close()
     asyncio.run(scenario())
 

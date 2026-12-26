@@ -1,4 +1,5 @@
 """A server that only knows /downloads, whose renders go as the test says."""
+import asyncio
 import hashlib
 import re
 from contextlib import asynccontextmanager
@@ -47,6 +48,7 @@ class DownloadsServer:
         self.lose_answers = 0  # to this many POSTs
         self.answer = None  # instead of doing anything
         self.cut_after = None  # bytes of the next transfer, before the connection goes
+        self.hold_after = None  # bytes of the next transfer, which then stands still
         self.host, self.port = "127.0.0.1", 0
 
     @property
@@ -93,13 +95,17 @@ class DownloadsServer:
         if not data:
             return web.Response(status=416)
         size = len(job.content) if job.state == "ready" else "*"
-        if self.cut_after is not None:
-            count, self.cut_after = self.cut_after, None
+        if self.cut_after is not None or self.hold_after is not None:
+            count, hold = (self.cut_after, False) if self.cut_after is not None else (self.hold_after, True)
+            self.cut_after = self.hold_after = None
             response = web.StreamResponse(status=206, headers={
                 "Content-Range": f"bytes {start}-{start + len(data) - 1}/{size}", "Content-Length": str(len(data))})
             await response.prepare(request)
             await response.write(data[:count])
-            request.transport.close()
+            while hold and request.transport is not None and not request.transport.is_closing():
+                await asyncio.sleep(0.01)
+            if request.transport is not None:
+                request.transport.close()
             return response
         return web.Response(status=206, body=data, headers={
             "Content-Range": f"bytes {start}-{start + len(data) - 1}/{size}"})

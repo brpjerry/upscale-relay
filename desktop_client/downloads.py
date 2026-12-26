@@ -137,7 +137,9 @@ class _Live:
     base: int = 0  # bytes held before the transfer in hand
     call: "_Call | None" = None  # the transfer in hand
     rate: float = 0.0  # bytes per second of the last transfer long enough to tell
-    finishing: bool = False
+    finishing: bool = False  # the transfer in hand is of the beginning, again
+    head: int = 0  # bytes of that before the transfer in hand
+    head_size: int = 0
     missing: bool = False  # finished, but its file is not there
     wake: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -183,8 +185,12 @@ class Download:
         return Path(self.folder) / f"{safe_stem(self.file_name)}.{self.job_id}.part"
 
     @property
+    def _received(self) -> int:
+        return self.live.call.received if self.live.call is not None else 0
+
+    @property
     def have(self) -> int:
-        return self.live.base + (self.live.call.received if self.live.call is not None else 0)
+        return self.live.base + (0 if self.live.finishing else self._received)
 
     @property
     def progress(self) -> float | None:
@@ -225,7 +231,9 @@ class Download:
         if self.live.note:
             return self.live.note
         if self.live.finishing:
-            return "Finishing…"
+            # Fonts are in it, so it can be as large as a short video.
+            head, size = self.live.head + self._received, self.live.head_size
+            return f"Finishing · {head / 1e6:.0f} of {size / 1e6:.0f} MB" if size >= 1e6 else "Finishing…"
         if job.get("state") == "queued":
             return message or "Waiting for its turn on the server"
         if job.get("state") not in ("rendering", "ready"):
@@ -356,7 +364,7 @@ def _on_disk(folder: Path, work: Callable):
         return work()
     except OSError as error:
         if error.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
-            raise _Failed(f"There is not enough space in {folder}.") from error
+            raise _Failed(f"Disk full. Free some space, then try again. ({folder})") from error
         raise _Failed(f"Could not write to {folder}: {error.strerror or type(error).__name__}.") from error
 
 
@@ -700,8 +708,7 @@ class DownloadManager:
             _on_disk(part.parent, lambda: part.parent.mkdir(parents=True, exist_ok=True))
             return call.fetch(path, start, end, part)
 
-        if not item.live.finishing:
-            item.live.call = call
+        item.live.call = call
         try:
             return await self._in_thread(work)
         except _Unreachable as error:
@@ -716,19 +723,24 @@ class DownloadManager:
         finally:
             if item.live.call is call:
                 item.live.rate = call.rate or item.live.rate
-                item.live.base += call.received
+                if item.live.finishing:
+                    item.live.head += call.received
+                else:
+                    item.live.base += call.received
                 item.live.call = None
 
     async def _finish(self, item: Download, job: dict, size: int) -> None:
         """Leaves ``item`` active if something was missing: then the next poll
         begins this again."""
         part, folder = item.part, Path(item.folder)
+        head = item.live.head_size = min(_count(job.get("head_size")) or 0, size)
         item.live.finishing = True
         self._changed()
         try:
-            head = min(_count(job.get("head_size")) or 0, size)
-            if head and await self._transfer(item, 0, head - 1) != head:
-                return
+            if item.live.head < head:
+                await self._transfer(item, item.live.head, head - 1)
+                if item.live.head < head:
+                    return
             await self._in_thread(lambda: _on_disk(folder, lambda: _sync(part)))
             if await self._in_thread(lambda: _length(part)) != size:
                 return
@@ -796,5 +808,5 @@ class DownloadManager:
         await self._in_thread(lambda: _on_disk(part.parent, lambda: part.unlink(missing_ok=True)))
         item.job_id = item.file = ""
         item.request_id = uuid.uuid4().hex
-        item.live.base, item.live.job = 0, {}
+        item.live.base, item.live.head, item.live.job = 0, 0, {}
         self._save()
