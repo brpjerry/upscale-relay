@@ -103,6 +103,7 @@ The following should **not** be counted as desktop omissions:
 
 | Capability | Evidence / qualification |
 |---|---|
+| Upscaled downloads of server-library videos | Desktop has the Downloads tab: fetched while the server renders, resumed after a restart of either side, played from disk without a server. [Transfers](../desktop_client/downloads.py), [guide](DESKTOP_FEATURES.md#upscaled-downloads). Android gets the same in its own change. |
 | Local and server-library relay playback, paginated server browsing | Desktop implements both source paths and “Load more.” [Server browsing][d-server-tab], [session start][d-session-start]. Android SAF is its platform's file-access mechanism, not a missing desktop filesystem capability. |
 | Model selection, HEVC quality ladder, fit/cover, resize filter, debanding | Already exposed by desktop, including active-session restarts. P2 and P4 are delivered above, and P5 with the settings button in the fullscreen control bar. [Settings panel][d-settings-panel], [settings handlers][d-settings-restart]. |
 | Play/pause, volume/mute, seeking, chapters, audio/subtitle selection and delays | Already implemented in desktop. Different icons, keyboard aliases, or screen layouts do not make the underlying controls absent. [Transport][d-transport], [player methods][d-track-selection]. |
