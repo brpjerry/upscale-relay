@@ -2250,7 +2250,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         supported = self._server_caps.get("library_sort", [])
         sort = self.settings.browser_sort
         self.sort_combo.setToolTip("Directories first. Server uses name order if the selected sort is unsupported."
-                                   if sort not in supported else "Sort both libraries; directories first")
+                                   if sort not in supported else "Sort the libraries and finished downloads; directories stay first")
         return {"sort": sort} if sort in supported else {}
 
     @asyncSlot(int)
@@ -2265,7 +2265,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
 
     @asyncSlot()
     async def on_connect(self) -> None:
-        await self._run_transition(self._connect)
+        await self._run_transition(self._connect, playback=self._playing_download is None)
 
     def _on_control_lost(self, lost) -> None:
         """The control connection ended on its own (server restart, suspend,
@@ -2286,7 +2286,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if self._transitioning or (self._session_source is not None and self._playing_download is None):
             return
         self.client_log.record("control_lost", host=lost.host, port=lost.port)
-        asyncio.ensure_future(self._run_transition(lambda: self._replace_lost_client(lost)))
+        asyncio.ensure_future(self._run_transition(
+            lambda: self._replace_lost_client(lost), playback=self._playing_download is None))
 
     def _on_control_resuming(self, client) -> None:
         """The control connection of a resumable session was lost: the
@@ -2505,18 +2506,24 @@ class MainWindow(DesktopFeatures, QMainWindow):
             return
         await self._start_session(path, source="server_file")
 
-    async def _run_transition(self, operation):
-        self._save_history()
+    async def _run_transition(self, operation, *, playback: bool = True):
+        """Run ``operation`` as the newest intent. ``playback=False``: it only
+        concerns the connection, beside a download that plays on whatever
+        becomes of it."""
+        if playback:
+            self._save_history()
         async def run():
-            self._transitioning = True
+            self._transitioning = playback
             try:
                 return await operation()
             except asyncio.CancelledError:
-                await self._teardown_session()
+                if playback:
+                    await self._teardown_session()
                 raise
             except Exception as err:
                 self._error("Playback transition failed", str(err))
-                await self._teardown_session()
+                if playback:
+                    await self._teardown_session()
             finally:
                 self._transitioning = False
                 if self._session_source is None:

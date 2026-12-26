@@ -153,6 +153,55 @@ def test_a_finished_video_plays_without_a_server_and_shares_its_progress(player,
 
 
 # Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize("ended_by", ["the end of the video", "disconnecting"])
+def test_a_slow_reconnect_does_not_hold_up_a_playing_download(player, tmp_path, ended_by):
+    file = video(tmp_path / "Videos" / "01.mkv", seconds=30)
+
+    class Unreachable(Client):
+        async def connect(self):
+            trying.set()
+            await asyncio.sleep(60)
+
+    trying = asyncio.Event()
+
+    async def scenario():
+        client = Client()
+        await player._adopt_connected_client(client, CAPS)
+        item = finished(player, "Show/01.mkv", file)
+        await run_slot(player.on_download_activated, item.id)
+        player._new_client = lambda host, port: Unreachable()
+        client.connected = False
+        player._on_control_lost(client)
+        await trying.wait()
+        player._on_position(20.0)
+        assert player._position_s == 20.0
+        await player._seek_to_seconds(25.0)
+        assert player.player.local_seek == 25.0
+        if ended_by == "disconnecting":
+            await run_slot(player.on_connect)
+            assert player.client is None and player._playing_download is item
+        else:
+            player._end_session("ended")
+            assert player.history.entries[item.history_key].watched
+            await until(lambda: player._session_source is None)
+        await player.downloads.close()
+    asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+def test_an_hdr_download_plays_as_hdr(player, tmp_path):
+    from upscale_cli.sample import make_hdr_sample
+    file = tmp_path / "01.mkv"
+    make_hdr_sample(str(file), frames=12, width=128, height=128)
+
+    async def scenario():
+        await run_slot(player.on_download_activated, finished(player, "Show/01.mkv", file).id)
+        assert player.player.local_playback[0] == str(file) and player.player.local_hdr is True
+        await player.downloads.close()
+    asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
 def test_a_missing_file_says_so_and_plays_nothing(player, tmp_path):
     async def scenario():
         item = finished(player, "Show/01.mkv", tmp_path / "Videos" / "gone.mkv")
@@ -237,6 +286,32 @@ def test_rows_change_in_place_so_that_the_selection_stays(player, tmp_path):
         player._show_downloads()
         assert panel.model.item(0).data(STATUS_ROLE) == "File not found"
         assert panel.tree.currentIndex().data(ID_ROLE) == first.id
+        await player.downloads.close()
+    asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+def test_finished_videos_follow_the_order_of_the_libraries(player, tmp_path):
+    async def scenario():
+        for ended, path in enumerate(("c.mkv", "a.mkv", "b.mkv")):
+            finished(player, path, tmp_path / path).ended = ended
+        for order, expected in (("name", "abc"), ("mtime", "bac")):
+            player.sort_combo.setCurrentIndex(player.sort_combo.findData(order))
+            await run_slot(player.on_sort_changed, 0)
+            assert [name for name, _ in rows(player)] == [f"{letter}.mkv" for letter in expected]
+        await player.downloads.close()
+    asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_file_that_cannot_be_deleted_stays_in_the_list(player, tmp_path):
+    folder = tmp_path / "Videos" / "01.mkv"
+    folder.mkdir(parents=True)  # which unlink refuses
+
+    async def scenario():
+        item = finished(player, "Show/01.mkv", folder)
+        await run_slot(player.on_remove_download, item.id)
+        assert len(player.shown_errors) == 1 and player.downloads.items == [item]
         await player.downloads.close()
     asyncio.run(scenario())
 

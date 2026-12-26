@@ -83,8 +83,9 @@ player windows open, the first one runs the downloads.
 
 ## Sorting and browser restoration
 
-The persisted **Name / Newest** preference applies to both trees. Directories
-come first; names are compared without case, including timestamp tie-breaks.
+The persisted **Name / Newest** preference applies to both trees and to finished
+downloads. Directories come first; names are compared without case, including
+timestamp tie-breaks.
 Server requests send `sort=name` or `sort=mtime` only when that key is advertised
 in `library_sort`. Older servers keep their supported name order while the
 client retains the selected preference.
