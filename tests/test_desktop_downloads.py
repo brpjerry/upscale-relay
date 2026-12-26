@@ -219,6 +219,32 @@ def test_a_cancel_reaches_a_server_that_was_away(box):
     asyncio.run(scenario())
 
 
+# Bugs caught: 0, False positives: 0
+def test_a_deletion_the_server_has_not_heard_of_leaves_newer_files_alone(box):
+    async def away(item):
+        raise downloads._Unreachable("away")
+
+    async def scenario():
+        async with DownloadsServer().running() as server:
+            manager = box.manager()
+            tell_server, manager._delete_job = manager._delete_job, away
+            item = box.add(manager, server)
+            await until(lambda: server.jobs)
+            content = server.job.content
+            server.job.finish()
+            await until(lambda: item.state == "done")
+            file = Path(item.file)
+            await manager.remove(item)
+            assert not file.exists()
+            file.write_bytes(content)  # another one of the same name and size
+            await asyncio.sleep(0.1)
+            manager._delete_job = tell_server
+            await until(lambda: not manager._items)
+            assert file.exists() and not server.jobs
+            await manager.close()
+    asyncio.run(scenario())
+
+
 # Bugs caught: 2, False positives: 0
 def test_a_finished_file_never_replaces_another_and_stays_in_its_folder(box):
     async def scenario():

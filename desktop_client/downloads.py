@@ -83,10 +83,10 @@ def safe_stem(file_name: str) -> str:
     stem = re.sub(r"[\x00-\x1f\x7f]", "_", name.rpartition(".")[0] or name)
     if sys.platform == "win32":
         stem = re.sub(r'[<>:"|?*]', "_", stem)
-        if _WINDOWS_DEVICE.match(stem):
-            stem = "_" + stem
     # Room for a job's id and ".part" in a 255-byte name.
     stem = stem.encode("utf-8", "replace")[:180].decode("utf-8", "ignore").rstrip(". ")
+    if sys.platform == "win32" and _WINDOWS_DEVICE.match(stem):
+        stem = "_" + stem
     return stem or "video"
 
 
@@ -486,6 +486,8 @@ class DownloadManager:
             await self._in_thread(lambda: Path(item.file).unlink(missing_ok=True))
         if self.get(item.id) is not item:
             return
+        if item.state == "done":
+            item.file = ""  # what gets this name from now on is another file
         item.state, item.ended = "removing", item.ended or time.time()
         self._save()
         self._record("download_removed", path=item.path)
@@ -694,7 +696,7 @@ class DownloadManager:
         part = item.part
         have = await self._in_thread(lambda: _length(part)) or 0
         if have > available:  # it only grows, so this is not that file
-            await self._in_thread(lambda: _on_disk(part.parent, part.unlink))
+            await self._in_thread(lambda: _on_disk(part.parent, lambda: part.unlink(missing_ok=True)))
             have = 0
         item.live.base = have
         if have < available and item.state == "active":
@@ -796,6 +798,9 @@ class DownloadManager:
             await self._in_thread(work)
         except OSError as error:
             log.warning("could not delete the files of a download: %s", error)
+        if item.file:
+            item.file = ""  # once only: the server may take long to be told
+            self._save()
 
     async def _delete_job(self, item: Download) -> None:
         status, answer = await self._json(item, "DELETE", f"/downloads/{item.job_id}")
