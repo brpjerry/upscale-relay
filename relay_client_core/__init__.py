@@ -8,6 +8,7 @@ from .client import (  # noqa: F401
     ServerError,
     SessionConfig,
     TeardownNotConfirmedError,
+    settings_fields,
 )
 from .demux import VideoTrack  # noqa: F401
 from .pairing import CredentialStore, PairingError, pair  # noqa: F401
