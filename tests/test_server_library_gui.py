@@ -77,7 +77,7 @@ class FakePlayer(QWidget):
     def select_audio(self, aid):
         pass
 
-    async def play_local(self, path, position_s=0.0, *, paused=False, hdr=False):
+    async def play_local(self, path, position_s=0.0, *, paused=False, hdr=False, new_video=False):
         self.local_playback = (path, position_s, paused)
         self.local_hdr = hdr
 
@@ -182,14 +182,16 @@ def window(monkeypatch, tmp_path):
     app.processEvents()
 
 
+# Bugs caught: 0, False positives: 1
 def test_server_tab_appears_populates_and_disappears(window):
     async def scenario():
         client = FakeLibraryClient()
         await window._adopt_connected_client(client, {
             "server_name": "test", "models": [{"name": "passthrough"}], "library": True,
         })
-        assert window.browser_panel.count() == 2
-        assert not window.browser_panel.tabBar().isHidden()
+        tabs = window.browser_panel
+        assert [tabs.tabText(i) for i in range(tabs.count())] == ["Local", "Server", "Downloads"]
+        tabs.setCurrentWidget(window.server_browser_panel)
         assert window.server_model.rowCount() == 1
         folder = window.server_model.item(0)
         assert folder.child(0).data(Qt.UserRole + 1) == "placeholder"
@@ -200,9 +202,11 @@ def test_server_tab_appears_populates_and_disappears(window):
         assert episode.data(Qt.UserRole + 1) == "file"
         assert client.fetches == [("", None, 100), ("Shows", None, 100)]
 
+        # Losing the server leads to Local, and back to Server with the next one.
         window._remove_server_tab()
-        assert window.browser_panel.count() == 1
-        assert window.browser_panel.tabBar().isHidden()
+        assert [tabs.tabText(i) for i in range(tabs.count())] == ["Local", "Downloads"]
+        assert tabs.currentWidget() is window.local_browser_panel
+        assert window.browser_state.tab == "Server"
 
     asyncio.run(scenario())
 

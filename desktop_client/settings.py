@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSettings
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, QStandardPaths
 
 _ORG = "upscale-relay"
 _APP = "desktop-client"
@@ -246,6 +248,16 @@ class AppSettings:
     @browse_dir.setter
     def browse_dir(self, v: str) -> None:
         self._qs.setValue("browser/dir", v)
+
+    @property
+    def downloads_dir(self) -> str:
+        """Where upscaled downloads go; Upscale Relay in Videos until chosen."""
+        return self._qs.value("downloads/dir", "") or str(
+            Path(QStandardPaths.writableLocation(QStandardPaths.MoviesLocation)) / "Upscale Relay")
+
+    @downloads_dir.setter
+    def downloads_dir(self, v: str) -> None:
+        self._qs.setValue("downloads/dir", v)
 
     @property
     def autoplay(self) -> bool:

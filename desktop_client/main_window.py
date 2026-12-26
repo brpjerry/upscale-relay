@@ -62,8 +62,10 @@ from relay_client_core import (
     RelayClient,
     SessionConfig,
     TeardownNotConfirmedError,
+    VideoTrack,
     pair,
 )
+from relay_media.hdr import HDR_TRANSFERS
 
 from .chapters import (
     Chapter,
@@ -99,6 +101,8 @@ from .widgets import (
     SliderTip,
     tabular,
 )
+from .downloads import Download
+from .downloads_panel import DownloadsPanel
 from .features import DesktopFeatures
 from .browser_state import PROGRESS_ROLE, BrowserTree, LocalLibraryProxy, restore_server_tree
 from .history import server_identity
@@ -152,6 +156,16 @@ def _mapping_rows(mapping: dict | None) -> list[tuple[str, str]]:
     if not applied:
         return []
     return [("Dynamic HDR", f"{' and '.join(applied)}, applied by the server for this display")]
+
+
+def _probe_file(path: str) -> tuple[float | None, list[dict], bool]:
+    """A local video's duration, chapters, and whether it is PQ or HLG. On a
+    worker thread, which opens and closes the file itself."""
+    track = VideoTrack(path)
+    try:
+        return track.duration_seconds(), track.chapters(), track.color_tags[3] in HDR_TRANSFERS
+    finally:
+        track.close()
 
 
 def _source_is_hdr(session) -> bool:
@@ -606,7 +620,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self.sort_combo.addItem("Name", "name")
         self.sort_combo.addItem("Newest", "mtime")
         self.sort_combo.setCurrentIndex(self.sort_combo.findData(self.settings.browser_sort))
-        self.sort_combo.setToolTip("Sort both local and server libraries; directories stay first")
+        self.sort_combo.setToolTip("Sort the libraries and finished downloads; directories stay first")
         self.sort_combo.activated.connect(self.on_sort_changed)
         tree_box = QVBoxLayout()
         tree_box.setContentsMargins(8, 0, 4, 0)
@@ -614,17 +628,15 @@ class MainWindow(DesktopFeatures, QMainWindow):
         bv.addLayout(nav)
         bv.addLayout(tree_box)
 
-        # With only Local present the tab strip is hidden, preserving the
-        # pre-library appearance. A Server tab is created only while connected
-        # to a server advertising the library capability.
+        # Downloads play without a server, so their tab is always there. A
+        # Server tab comes between the two only while connected to a server
+        # advertising the library capability.
         self.browser_panel = QTabWidget()
         self.browser_panel.addTab(self.local_browser_panel, "Local")
-        self.browser_panel.tabBar().setVisible(False)
+        self.downloads_panel = DownloadsPanel()
+        self.browser_panel.addTab(self.downloads_panel, "Downloads")
         self.browser_panel.tabBar().setDrawBase(False)
         self.browser_panel.tabBar().setCursor(Qt.PointingHandCursor)
-        # A QTabWidget corner widget gets zero height when its tab bar is
-        # hidden. Keep the shared sort control in an independent header so
-        # local-only browsing has the same usable control as Server browsing.
         self.browser_container = _styled(QWidget(), "sidebar")
         browser_layout = QVBoxLayout(self.browser_container)
         browser_layout.setContentsMargins(0, 0, 0, 0)
@@ -1065,6 +1077,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self._seek_generation = 0
         self._session_source: str | None = None
         self._session_path: str | None = None
+        self._playing_download: Download | None = None  # the "local" file is this one's
         self._session_time_base = None
         self.seek_slider.sliderPressed.connect(lambda: setattr(self, "_slider_down", True))
 
@@ -1980,6 +1993,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
         client.on_media_lost = lambda: self._on_media_lost(client)
         client.on_media_reattached = lambda: self._on_media_reattached(client)
         self.settings.server_host, self.settings.server_port = client.host, client.port
+        if self.downloads is not None:
+            self.downloads.server_seen(client.host, client.port, caps.get("server_id"))
         # Keep the saved model only once one was chosen; a fresh install
         # takes the server's first entry (Auto when it offers one), as does a
         # saved model the server no longer lists.
@@ -2068,8 +2083,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         tree.collapsed.connect(lambda _: self._browser_save_timer.start())
         tree.selectionModel().currentChanged.connect(lambda *_: self._browser_save_timer.start())
         tree.verticalScrollBar().valueChanged.connect(lambda _: self._browser_save_timer.start())
-        self.browser_panel.addTab(panel, "Server")
-        self.browser_panel.tabBar().setVisible(True)
+        self.browser_panel.insertTab(1, panel, "Server")
 
     def _remove_server_tab(self) -> None:
         self._capture_browser()
@@ -2079,7 +2093,10 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if panel is not None:
             index = self.browser_panel.indexOf(panel)
             if index >= 0:
+                # Signals off: "Server" stays the saved tab for the next connection.
                 self.browser_panel.blockSignals(True)
+                if self.browser_panel.currentIndex() == index:
+                    self.browser_panel.setCurrentWidget(self.local_browser_panel)
                 self.browser_panel.removeTab(index)
                 self.browser_panel.blockSignals(False)
             panel.deleteLater()
@@ -2089,7 +2106,6 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self._listing_endpoint = None
         self.server_placeholder = None
         self.server_refresh_btn = None
-        self.browser_panel.tabBar().setVisible(self.browser_panel.count() > 1)
 
     def _append_server_node(self, parent: QStandardItem, node: dict) -> None:
         is_dir = node.get("type") == "directory"
@@ -2241,6 +2257,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
     async def on_sort_changed(self, _index):
         self.settings.browser_sort = self.sort_combo.currentData()
         self.local_proxy.set_order(self.settings.browser_sort)
+        self._show_downloads()
         if self.server_browser_panel is not None:
             await self._refresh_server_library()
 
@@ -2252,9 +2269,10 @@ class MainWindow(DesktopFeatures, QMainWindow):
 
     def _on_control_lost(self, lost) -> None:
         """The control connection ended on its own (server restart, suspend,
-        network drop). With nothing playing, replace it quietly so the next
-        play does not fail on a connection that only looked alive. A live
-        session normally fails by itself, because its downlink ends too."""
+        network drop). With nothing playing, or a download, which needs no
+        server, replace it quietly so the next play does not fail on a
+        connection that only looked alive. A live session normally fails by
+        itself, because its downlink ends too."""
         if lost is not self.client or self._closing:
             return
         if self._session_source not in (None, "local"):
@@ -2265,7 +2283,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
             asyncio.get_running_loop().call_later(
                 _CONTROL_LOSS_GRACE_S, self._fail_orphaned_session, lost)
             return
-        if self._transitioning or self._session_source is not None:
+        if self._transitioning or (self._session_source is not None and self._playing_download is None):
             return
         self.client_log.record("control_lost", host=lost.host, port=lost.port)
         asyncio.ensure_future(self._run_transition(lambda: self._replace_lost_client(lost)))
@@ -2376,7 +2394,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
 
     async def _connect(self) -> None:
         if self.client is not None:
-            await self._teardown_session()
+            if self._playing_download is None:  # which needs no server
+                await self._teardown_session()
             if self.client is not None:
                 await self.client.close()
             self.client = None
@@ -2613,6 +2632,44 @@ class MainWindow(DesktopFeatures, QMainWindow):
         if not self._transitioning:
             self._restart_snapshot = None
 
+    def _session_config(self, path: str, source: str, display_target) -> SessionConfig:
+        """What the settings and the window's screen ask of the server now,
+        for a session or a download."""
+        display_w, display_h = self._display_pixels()
+        return SessionConfig(
+            path=path,
+            # A server listing no models leaves the selector empty.
+            model=self.model_combo.currentText() or self.settings.model,
+            quality_tier=self._quality_tier(),
+            display_w=display_w,
+            display_h=display_h,
+            fit_mode=self._fit_mode(),
+            source=source,
+            resize_algorithm=self._resize_algorithm(),
+            # HDR always: mpv tone-maps it for an SDR screen from the real
+            # 10-bit signal and its mastering metadata.
+            high_bit_depth="all" if self.settings.ten_bit_video else "hdr",
+            # Dolby Vision and HDR10+ are applied on the server for the display
+            # the video is shown on (PROTOCOL §3.6); mpv's renderer cannot.
+            display_target=display_target,
+            # Refined from what arrives once playback starts (MpvPlayerView).
+            buffer_target_ms=self._cache_target_estimate_ms(),
+            aux_tracks=(
+                "muxed"
+                if source == "server_file" and self._server_caps.get("muxed_aux_tracks")
+                else "external"
+            ),
+            aux_attachments=(
+                "cached"
+                if (
+                    source == "server_file"
+                    and self._server_caps.get("muxed_aux_tracks")
+                    and self._server_caps.get("attachment_cache", 0) >= 1
+                )
+                else "embedded"
+            ),
+        )
+
     async def _open_session(self, path: str, source: str = "uplink",
                             resume_s: float | None = None, snapshot=None) -> None:
         key = self._key_for(source, path)
@@ -2638,40 +2695,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
             if self.pair_code_edit.isHidden():
                 self._error("Not connected", "Lost the connection to the upscale server.")
             return
-        display_w, display_h = self._display_pixels()
-        cfg = SessionConfig(
-            path=path,
-            # A server listing no models leaves the selector empty.
-            model=self.model_combo.currentText() or self.settings.model,
-            quality_tier=self._quality_tier(),
-            display_w=display_w,
-            display_h=display_h,
-            fit_mode=self._fit_mode(),
-            source=source,
-            resize_algorithm=self._resize_algorithm(),
-            # HDR always: mpv tone-maps it for an SDR screen from the real
-            # 10-bit signal and its mastering metadata.
-            high_bit_depth="all" if self.settings.ten_bit_video else "hdr",
-            # Dolby Vision and HDR10+ are applied on the server for the display
-            # the video is shown on (PROTOCOL §3.6); mpv's renderer cannot.
-            display_target=self._display_target(),
-            # Refined from what arrives once playback starts (MpvPlayerView).
-            buffer_target_ms=self._cache_target_estimate_ms(),
-            aux_tracks=(
-                "muxed"
-                if source == "server_file" and self._server_caps.get("muxed_aux_tracks")
-                else "external"
-            ),
-            aux_attachments=(
-                "cached"
-                if (
-                    source == "server_file"
-                    and self._server_caps.get("muxed_aux_tracks")
-                    and self._server_caps.get("attachment_cache", 0) >= 1
-                )
-                else "embedded"
-            ),
-        )
+        cfg = self._session_config(path, source, self._display_target())
         self.settings.model = cfg.model
         self.settings.quality_tier = cfg.quality_tier
         self.stop_btn.setEnabled(True)
@@ -2764,18 +2788,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
             paused=self._paused,
             remembered_tracks=snapshot.tracks if snapshot else None,
         )
-        self._awaiting_first_frame = True
-        self._buffering = False
-        self._keep_up.restart()
-        self._restart_accent = True
-        self._accent_sample_due = True
-        self.audio_delay.setValue(snapshot.audio_delay if snapshot else 0.0)
-        self.sub_delay.setValue(snapshot.sub_delay if snapshot else 0.0)
-        self.player.set_audio_delay(self.audio_delay.value())
-        self.player.set_sub_delay(self.sub_delay.value())
-        self.idle_hint.hide()
-        self._update_loading()
-        self._sync_accent_sampling()
+        self._await_first_frame(snapshot)
         # Match Android's ordering: give mpv its per-load loopback first, then
         # release the server pipeline. Previously the server could produce into
         # the bridge while the player had not even begun opening its socket.
@@ -2797,18 +2810,9 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self._pending_seek_s = None
         if resume_s:
             self._arm_pending_seek(resume_s)
-        self.seek_slider.setEnabled(self._duration_s is not None)
-        self.play_btn.setEnabled(True)
-        self.stop_btn.setEnabled(True)
         self.fallback_btn.setVisible(source == "uplink")
         self.fallback_btn.setEnabled(source == "uplink")
-        self.sub_combo.setEnabled(True)
-        self.sub_delay.setEnabled(True)
-        self.audio_combo.setEnabled(True)
-        self.audio_delay.setEnabled(True)
-        self.play_btn.set_icon(Icons.play if self._paused else Icons.pause)
-        self.play_btn.setToolTip("Play (Space)" if self._paused else "Pause (Space)")
-        self.player.setFocus()  # keys (Space/F/arrows) go to the video
+        self._enable_transport()
         # A paused player still needs initial packets to establish its first
         # frame. The live buffer report applies the usual server watermark.
         output = f"{session.downlink_width}×{session.downlink_height}"
@@ -2832,6 +2836,93 @@ class MainWindow(DesktopFeatures, QMainWindow):
             f"{Path(path).name} -> {session.downlink_codec} "
             f"{session.downlink_width}x{session.downlink_height}"
         )
+
+    def _await_first_frame(self, snapshot=None) -> None:
+        """The player has a new video to load: its delays, and the busy ring
+        until it shows."""
+        self._awaiting_first_frame = True
+        self._buffering = False
+        self._keep_up.restart()
+        self._restart_accent = True
+        self._accent_sample_due = True
+        self.audio_delay.setValue(snapshot.audio_delay if snapshot else 0.0)
+        self.sub_delay.setValue(snapshot.sub_delay if snapshot else 0.0)
+        self.player.set_audio_delay(self.audio_delay.value())
+        self.player.set_sub_delay(self.sub_delay.value())
+        self.idle_hint.hide()
+        self._update_loading()
+        self._sync_accent_sampling()
+
+    def _enable_transport(self) -> None:
+        self.seek_slider.setEnabled(self._duration_s is not None)
+        self.play_btn.setEnabled(True)
+        self.stop_btn.setEnabled(True)
+        self.sub_combo.setEnabled(True)
+        self.sub_delay.setEnabled(True)
+        self.audio_combo.setEnabled(True)
+        self.audio_delay.setEnabled(True)
+        self.play_btn.set_icon(Icons.play if self._paused else Icons.pause)
+        self.play_btn.setToolTip("Play (Space)" if self._paused else "Pause (Space)")
+        self.player.setFocus()  # keys (Space/F/arrows) go to the video
+
+    @asyncSlot(str)
+    async def on_download_activated(self, id_: str) -> None:
+        item = self.downloads.get(id_) if self.downloads is not None else None
+        if item is None or item.state != "done":
+            return
+        self._restart_snapshot = None
+        await self._run_transition(lambda: self._open_download(item))
+
+    async def _open_download(self, item: Download) -> None:
+        """Play a finished download from disk. It needs no server: a session
+        that is open ends, an idle connection stays."""
+        if self._closing:
+            return
+        try:
+            duration_s, chapters, hdr = await asyncio.to_thread(_probe_file, item.file)
+        except Exception as err:  # noqa: BLE001 - PyAV's errors have no common base but this
+            await self.downloads.check_files()
+            self._error("Could not play the video", f"{item.file}\n{err}")
+            await self._stop_session()
+            return
+        await self._teardown_session()
+        entry = self.history.entries.get(item.history_key)
+        position = entry.resume if entry else 0.0
+        if duration_s:
+            position = min(position, max(0.0, duration_s - 1.0))
+        self._session_source = "local"
+        self._session_path = item.file
+        self._playing_download = item
+        self._history_key = item.history_key
+        self._stable_position = False
+        self._position_s, self._duration_s = position, duration_s
+        self._paused = False
+        self.client_log.record("download_play", path=item.path, position=position)
+        if hasattr(self.player, "set_subtitle_fonts_dir"):
+            self.player.set_subtitle_fonts_dir(None)  # the file has its own fonts
+        if hasattr(self.player, "apply_defaults"):
+            self.player.apply_defaults(self.settings.mpv_defaults)
+            self._pending_defaults.clear()
+        self._await_first_frame()
+        self._set_chapters(normalize_chapters(chapters))
+        self._show_position(position)
+        self._enable_transport()
+        output = f"{item.width}×{item.height}" if item.width and item.height else ""
+        model = str(item.settings.get("model", ""))
+        self._show_now_playing(
+            item.name, " · ".join(filter(None, ("Downloaded", model, output))),
+            [("File", item.file), ("Source", f"Downloaded, upscaled by {_server_address(item.host, item.port)}"),
+             ("Upscale model", model), ("Quality", str(item.settings.get("quality_tier", ""))),
+             *([("Output", output)] if output else []),
+             *([("Note", item.message)] if item.message else [])])
+        try:
+            await self.player.play_local(item.file, position, paused=self._paused, hdr=hdr, new_video=True)
+        except Exception as err:
+            self._error("Could not play the video", str(err))
+            await self._stop_session()
+            return
+        self._apply_panscan()
+        self.statusBar().showMessage(f"playing {Path(item.file).name}", 5000)
 
     async def _resume_at(self, target_s: float) -> None:
         if self._duration_s:
@@ -2938,6 +3029,12 @@ class MainWindow(DesktopFeatures, QMainWindow):
         or None for a player that cannot say."""
         target = getattr(self.player, "display_target", None)
         return target() if callable(target) else None
+
+    def _download_display_target(self):
+        """As ``_display_target``, for a file: the best this screen shows,
+        since only a stream is mapped again when the window goes fullscreen."""
+        target = getattr(self.player, "display_target", None)
+        return target(fullscreen=True) if callable(target) else None
 
     def _fit_mode(self) -> str:
         return self.fit_combo.currentData() or "fit"
@@ -3380,7 +3477,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
     def _end_session(self, reason: str) -> None:
         if self._transitioning or self._closing:
             return
-        snapshot = self._snapshot()
+        snapshot, download = self._snapshot(), self._playing_download
         if snapshot is None:
             return
         self._save_history(completed=True)
@@ -3392,7 +3489,16 @@ class MainWindow(DesktopFeatures, QMainWindow):
                 active = self.transitions.generation
                 valid = lambda: active == self.transitions.generation and not self._closing
                 next_path = None
-                if self.settings.autoplay and snapshot.source != "local":
+                if self.settings.autoplay and download is not None and self.downloads is not None:
+                    def watched(key):
+                        entry = self.history.entries.get(key)
+                        return entry is not None and entry.watched
+                    following = self.downloads.next_after(download, watched)
+                    if following is not None:
+                        self.client_log.record("autoplay", path=following.path)
+                        await self._open_download(following)
+                        return
+                elif self.settings.autoplay and snapshot.source != "local":
                     try:
                         next_path = await self._next_sibling(snapshot, valid)
                     except Exception as err:
@@ -3444,6 +3550,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         self._stable_position = False
         self._session_source = None
         self._session_path = None
+        self._playing_download = None
         self._session_time_base = None
         self._duration_s = None
         self._position_s = 0.0
@@ -3535,6 +3642,7 @@ class MainWindow(DesktopFeatures, QMainWindow):
         event.ignore()
         async def close():
             try:
+                await self._close_downloads()
                 await self._run_transition(self._teardown_session)
                 if self.client is not None:
                     await self.client.close()
