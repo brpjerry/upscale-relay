@@ -1253,9 +1253,11 @@ class MpvPlayerView(QOpenGLWidget):
         an HDR video moves to the surface or back (one reload each way)."""
         self._check_hdr_surface()
 
-    def _wanted_surface(self, source_hdr: bool | None = None) -> tuple[bool, hdr_output.DisplayHdr]:
+    def _wanted_surface(self, source_hdr: bool | None = None,
+                        fullscreen: bool | None = None) -> tuple[bool, hdr_output.DisplayHdr]:
         """(play on the HDR surface?, the display's state), for the video
-        being played, or for one that is HDR or not (``source_hdr``). RELAY_HDR_SURFACE=
+        being played, or for one that is HDR or not (``source_hdr``), in the
+        window as it is or as it would be in fullscreen. RELAY_HDR_SURFACE=
         force puts every video there, on any display (testing the surface and
         its overlays on an SDR screen); =off never does.
 
@@ -1280,8 +1282,9 @@ class MpvPlayerView(QOpenGLWidget):
             return True, display
         # Settled: a reload during the fullscreen slides would hitch them
         # (MainWindow checks again once they end).
-        fullscreen = (window is not None and window.isFullScreen()
-                      and getattr(window, "fullscreen_settled", True))
+        if fullscreen is None:
+            fullscreen = (window is not None and window.isFullScreen()
+                          and getattr(window, "fullscreen_settled", True))
         auto = hdr_output.compositor_auto_hdr()
         if display.hdr:
             if fullscreen or not auto:
@@ -1299,13 +1302,15 @@ class MpvPlayerView(QOpenGLWidget):
     def _pq_for(display: hdr_output.DisplayHdr) -> bool:
         return display.hdr and hdr_output.presentation_supported()
 
-    def display_target(self) -> DisplayTarget:
+    def display_target(self, fullscreen: bool | None = None) -> DisplayTarget:
         """The display an HDR video would be shown on now, for a server that
         applies Dolby Vision and HDR10+ for it (PROTOCOL §3.6): PQ where it
         would play on the HDR surface, with the display's peak (in fullscreen
         before the compositor's switch, the peak that switch is expected to
-        bring), SDR anywhere else."""
-        want, display = self._wanted_surface(source_hdr=True)
+        bring), SDR anywhere else. ``fullscreen=True``: the best this screen
+        shows, for a download, which cannot be mapped again as a stream is
+        when the window goes fullscreen."""
+        want, display = self._wanted_surface(source_hdr=True, fullscreen=fullscreen)
         if want and self._pq_for(display):
             return DisplayTarget("pq", display.peak_nits, display.sdr_white_nits)
         return DisplayTarget("sdr", None, display.sdr_white_nits)
@@ -2024,14 +2029,21 @@ class MpvPlayerView(QOpenGLWidget):
 
     async def play_local(
         self, path: str, position_s: float = 0.0, *, paused: bool = False, hdr: bool = False,
+        new_video: bool = False,
     ) -> None:
-        """Return once the original file accepts transport controls.
+        """Return once the file accepts transport controls.
 
         loadfile only queues a native load. Hold playback until its file-loaded
         event arrives, preserving pause/seek requests made during the load.
         ``hdr``: the file is PQ or HLG (it may play on the HDR surface).
+        ``new_video``: not the one played before, whose track choices end here.
         """
         self.stop()
+        if new_video:
+            self._remembered_tracks = {}
+            self._chosen_subtitle_id = self._chosen_audio_id = None
+            self._subtitle_choice_made = self._audio_choice_made = False
+            self._cached_tracks = []
         self._session = None
         self._source_hdr = bool(hdr)
         generation = self._load_generation

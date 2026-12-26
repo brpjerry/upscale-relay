@@ -85,6 +85,7 @@ class VideoPreviewView(QWidget):
 
     async def play_local(
         self, path: str, position_s: float = 0.0, *, paused: bool = False, hdr: bool = False,
+        new_video: bool = False,
     ) -> None:
         self.failed.emit("local fallback requires the mpv backend")
 

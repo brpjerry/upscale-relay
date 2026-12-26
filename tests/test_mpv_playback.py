@@ -352,6 +352,24 @@ def local_player():
     player.close()
 
 
+# Bugs caught: 0, False positives: 0
+def test_track_choices_last_for_one_video_only(tmp_path, local_player):
+    from upscale_cli.sample import make_sample
+
+    path = tmp_path / "video.mkv"
+    make_sample(str(path), frames=48, width=64, height=64, fps=24)
+
+    async def scenario():
+        await local_player.play_local(str(path), paused=True)
+        local_player.select_subtitle(None)
+        await local_player.play_local(str(path), 1.0, paused=True)  # the same one on another surface
+        assert local_player._subtitle_choice_made
+        await local_player.play_local(str(path), paused=True, new_video=True)
+        assert not local_player._subtitle_choice_made and not local_player._remembered_tracks
+
+    asyncio.run(scenario())
+
+
 def test_periodic_stats_read_observed_properties_not_native_ones(tmp_path, local_player):
     """A synchronous property read waits for mpv's core, which can be waiting
     for the GUI thread to render: two such reads in one stats tick stalled
