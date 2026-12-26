@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 from . import theme
 from .browser_state import PROGRESS_ROLE, BrowserTree
 from .downloads import Download
+from .naming import up_to_episode
 from .theme import Icons, style_menu
 from .widgets import IconButton, tabular
 
@@ -85,8 +86,11 @@ class _RowDelegate(QStyledItemDelegate):
         text = QRect(left.right() + 9, row.top() + 7, end.left() - left.right() - 14, 18)
         painter.setFont(option.font)
         painter.setPen(QColor(t.text if hovered or selected else t.text_dim))
-        painter.drawText(text, Qt.AlignLeft | Qt.AlignVCenter | Qt.TextSingleLine,
-                         painter.fontMetrics().elidedText(index.data(Qt.DisplayRole), Qt.ElideRight, text.width()))
+        name, metrics = index.data(Qt.DisplayRole), painter.fontMetrics()
+        if metrics.horizontalAdvance(name) > text.width():
+            # What tells two episodes apart is their number, not the release details after it.
+            name = metrics.elidedText(up_to_episode(name), Qt.ElideMiddle, text.width())
+        painter.drawText(text, Qt.AlignLeft | Qt.AlignVCenter | Qt.TextSingleLine, name)
         text.translate(0, 18)
         painter.setFont(tabular(small))
         watched = index.data(PROGRESS_ROLE)
