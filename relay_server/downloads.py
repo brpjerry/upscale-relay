@@ -51,6 +51,7 @@ _SPACE_CHECK_S = 2.0
 # How long the space of the last fetched file may take to show: Btrfs counts it
 # as free only with its next commit (measured: 30 s after the file was deleted).
 _SPACE_GRACE_S = 60.0
+_NO_SPACE = "Waiting for free disk space on the server"
 # More jobs than anyone queues by hand; a client gone wrong stops here.
 MAX_JOBS = 200
 _READ_BYTES = 1024 * 1024
@@ -139,7 +140,7 @@ class Job:
         pipeline = self.pipeline
         if self.state == "rendering" and pipeline is not None:
             stats, rate = pipeline.stats, pipeline.video.avg_rate
-            fps = round(stats.fps, 2) or None
+            fps = (round(stats.fps, 2) or None) if self.message != _NO_SPACE else None
             if self.duration_s and stats.last_pts_out != NO_TS:
                 done_s = float(stats.last_pts_out * pipeline.video.time_base) - self.start_s
                 progress = round(min(1.0, max(0.0, done_s / self.duration_s)), 4)
@@ -351,6 +352,7 @@ class Downloads:
             if job.stop.is_set():
                 raise _Stopped
             job.message = None
+            source = os.stat(job.source)
             track = VideoTrack(str(job.source))
             auxiliary = AuxiliaryTrack(str(job.source), seekable=False)
             job.duration_s = track.duration_seconds()
@@ -388,6 +390,11 @@ class Downloads:
             )
             job.message = left_out
             self._feed(job, track, auxiliary, pipeline, left_out)
+            now = os.stat(job.source)
+            if (now.st_size, now.st_mtime_ns) != (source.st_size, source.st_mtime_ns):
+                # The render ended where the file did at that moment.
+                raise _Failed("The video changed while it was rendered. If it is still "
+                              "being copied, try again when it is complete.")
         except Exception as error:
             if job.gone:
                 raise _Stopped from error
@@ -450,7 +457,7 @@ class Downloads:
                 give_up_at = time.monotonic() + _SPACE_GRACE_S
             elif time.monotonic() > give_up_at:
                 raise _Failed("The server's disk is full")
-            job.message = "Waiting for free disk space on the server"
+            job.message = _NO_SPACE
             job.stop.wait(_SPACE_CHECK_S)
 
     # -- HTTP ---------------------------------------------------------------------

@@ -190,6 +190,9 @@ class VideoTrack:
     def __init__(self, path: str):
         self.path = path
         self._container = av.open(path)
+        if not self._container.streams.video:
+            self._container.close()
+            raise ValueError("The file has no video")
         self._stream = self._container.streams.video[0]
         # Snapshot auxiliary presence while this worker owns the open container;
         # GUI startup decisions must not inspect native stream lists mid-demux.

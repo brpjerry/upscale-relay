@@ -167,6 +167,8 @@ def test_an_unpaired_device_gets_nothing(tmp_path, pairing):
             assert await _get(http, "/no-such-page", headers) == 401
             async with http.post("/downloads", json={"path": "film.mkv"}, headers=headers) as answer:
                 assert answer.status == 401
+            async with http.delete("/downloads/" + "0" * 32, headers=headers) as answer:
+                assert answer.status == 401
             for message in ({"type": "hello", "protocol_version": 1},
                             {"type": "open_session", "source": {}},
                             {"type": "resume_session", "session_id": "x", "resume_token": "y"}):

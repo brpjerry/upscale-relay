@@ -763,6 +763,47 @@ def test_a_source_without_its_video_fails(tmp_path):
     serve(tmp_path, library, scenario)
 
 
+# Bugs caught: 0, False positives: 0
+def test_a_source_that_is_still_being_copied_fails(tmp_path, film, monkeypatch):
+    """The render reaches the end of what is there, which looks like the end."""
+    library = tmp_path / "library"
+    library.mkdir()
+    whole, copy = film.read_bytes(), library / "copy.mkv"
+    copy.write_bytes(whole[:len(whole) * 3 // 4])
+    gate = Gate(monkeypatch, at=len(FONT) + 1_000_000)
+
+    async def scenario(client):
+        job = await client.post("copy.mkv")
+        await client.until(job["id"], lambda job: job["available"] > len(FONT))
+        with open(copy, "ab") as file:
+            file.write(whole[len(whole) * 3 // 4:])
+        gate.opened.set()
+        job = await client.ends(job["id"])
+        assert job["state"] == "failed" and "still being copied" in job["error"]
+        assert (await client.ends((await client.post("copy.mkv"))["id"]))["state"] == "ready"
+
+    serve(tmp_path, library, scenario)
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_file_without_video_says_so(tmp_path):
+    library = tmp_path / "library"
+    library.mkdir()
+    with av.open(str(library / "song.mp4"), "w") as out:
+        audio = out.add_stream("aac", rate=48000)
+        audio.layout = "mono"
+        sound = av.AudioFrame.from_ndarray(np.zeros((1, 1024), np.float32), format="fltp", layout="mono")
+        sound.sample_rate = 48000
+        out.mux(audio.encode(sound))
+        out.mux(audio.encode(None))
+
+    async def scenario(client):
+        job = await client.ends((await client.post("song.mp4"))["id"])
+        assert (job["state"], job["error"]) == ("failed", "The file has no video")
+
+    serve(tmp_path, library, scenario)
+
+
 _ASS_HEADER = (
     b"[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, "
     b"PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, "
@@ -803,6 +844,8 @@ def test_an_mp4_keeps_its_text_subtitles(tmp_path):
         fetched.write_bytes((await client.bytes(job["id"]))[2])
 
     serve(tmp_path, library, scenario)
+    with av.open(str(fetched)) as container:
+        assert next(container.demux(subtitles=0)).duration == 300  # ms, as Matroska counts
     (track,) = _tracks(fetched).values()
     assert track[0] in ("subrip", "srt") and track[1] == "eng"  # PyAV says srt
     assert track[-1] == [(500, said)]
