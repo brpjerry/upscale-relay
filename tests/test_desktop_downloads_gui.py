@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox
 
 import desktop_client.downloads as downloads
 import desktop_client.main_window as main_window
+from desktop_client.browser_state import PROGRESS_ROLE
 from desktop_client.downloads_panel import ID_ROLE, STATE_ROLE, STATUS_ROLE, action_rect
 from desktop_client.options import DesktopOptions
 from downloads_server import DownloadsServer
@@ -230,6 +231,8 @@ def test_rows_change_in_place_so_that_the_selection_stays(player, tmp_path):
         player._show_downloads()
         assert rows(player) == [("a.mkv", "done"), ("b.mkv", "done")]
         assert panel.tree.currentIndex().data(ID_ROLE) == first.id
+        player.downloads_panel.watched_requested.emit(first.id, True)
+        assert panel.model.item(0).data(PROGRESS_ROLE) and not panel.model.item(1).data(PROGRESS_ROLE)
         first.live.missing = True
         player._show_downloads()
         assert panel.model.item(0).data(STATUS_ROLE) == "File not found"

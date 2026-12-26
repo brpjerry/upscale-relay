@@ -189,6 +189,7 @@ class DesktopFeatures:
         self.downloads_panel.remove_requested.connect(self._ask_to_remove_download)
         self.downloads_panel.retry_requested.connect(self._retry_download)
         self.downloads_panel.folder_requested.connect(self.on_open_downloads_folder)
+        self.downloads_panel.watched_requested.connect(self._mark_download)
         self._take_downloads()
         self.seek_slider.sliderMoved.connect(self._scrub_preview)
         self.seek_slider.cancelled.connect(self._cancel_scrub)
@@ -540,6 +541,11 @@ class DesktopFeatures:
         if item is not None:
             self.downloads.retry(item)
 
+    def _mark_download(self, id_, watched):
+        item = self.downloads.get(id_) if self.downloads else None
+        if item is not None:
+            self._mark_history(item.history_key, watched)
+
     def _ask_to_remove_download(self, id_):
         """A finished video is deleted only after asking; what is not finished
         goes at once."""
@@ -550,8 +556,9 @@ class DesktopFeatures:
             self.on_remove_download(id_)
             return
         # Never exec(): a nested event loop re-enters asyncio tasks.
-        box = QMessageBox(QMessageBox.Question, "Delete download", f"Delete this video from your computer?\n\n{item.name}",
-                          QMessageBox.Cancel, self)
+        box = QMessageBox(QMessageBox.Question, "Delete download",
+                          f"Delete this video from your computer?\n\n{item.name}", QMessageBox.Cancel, self)
+        box.setTextFormat(Qt.PlainText)
         delete = box.addButton("Delete", QMessageBox.DestructiveRole)
         delete.clicked.connect(lambda: self.on_remove_download(id_))
         box.setAttribute(Qt.WA_DeleteOnClose)

@@ -33,8 +33,8 @@ at least ten seconds that are more than 90 seconds from the end. The final
 watched state. Scrub previews, pending seeks, and intermediate reload positions
 are excluded from history.
 
-Both trees show watched state or percentage and last-played time. Right-click a
-video for **Mark watched** or **Mark unwatched**; marking unwatched clears its
+The Local and Server trees show watched state or percentage and last-played time,
+the Downloads tab the watched state. Right-click a video for **Mark watched** or **Mark unwatched**; marking unwatched clears its
 resume position. History keeps the 50 most recently played entries by default.
 The Library settings group permits a limit from 1 to 1,000. There is no separate
 Recent destination or history backup/import command.

@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QMenu, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget,
+    QApplication, QHBoxLayout, QLabel, QMenu, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolTip,
+    QVBoxLayout, QWidget,
 )
 
 from . import theme
@@ -38,6 +39,13 @@ class _RowDelegate(QStyledItemDelegate):
 
     def sizeHint(self, _option, _index) -> QSize:
         return QSize(0, _ROW_HEIGHT)
+
+    def helpEvent(self, event, view, option, index) -> bool:
+        if (event.type() == QEvent.ToolTip and index.data(STATE_ROLE) in _ACTIONS
+                and action_rect(option.rect).contains(event.pos())):
+            QToolTip.showText(event.globalPos(), _ACTIONS[index.data(STATE_ROLE)][1], view)
+            return True
+        return super().helpEvent(event, view, option, index)
 
     def initStyleOption(self, option, index) -> None:
         super().initStyleOption(option, index)
@@ -126,8 +134,6 @@ class _DownloadTree(BrowserTree):
         if self.model().property("action_under_pointer") != id_:
             self.model().setProperty("action_under_pointer", id_)
             self.viewport().setCursor(Qt.PointingHandCursor if id_ else Qt.ArrowCursor)
-            item = self.model().find(id_) if id_ else None
-            self.viewport().setToolTip(_ACTIONS[item.data(STATE_ROLE)][1] if item is not None else "")
             self.viewport().update()
 
     def mouseMoveEvent(self, event) -> None:
@@ -178,6 +184,7 @@ class DownloadsPanel(QWidget):
     remove_requested = Signal(str)
     retry_requested = Signal(str)
     folder_requested = Signal(str)  # "": the folder new downloads go to
+    watched_requested = Signal(str, bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -282,6 +289,10 @@ class DownloadsPanel(QWidget):
             add("Play", self.play_requested)
             add("Open folder", self.folder_requested)
             add("Delete…", self.remove_requested)
+            menu.addSeparator()
+            for label, watched in (("Mark watched", True), ("Mark unwatched", False)):
+                menu.addAction(label).triggered.connect(
+                    lambda _checked=False, value=watched: self.watched_requested.emit(id_, value))
         elif state == "failed":
             add("Try again", self.retry_requested)
             add("Remove", self.remove_requested)
