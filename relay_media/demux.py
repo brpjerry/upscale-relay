@@ -104,6 +104,31 @@ def sanitize_attachment_name(name: str, fallback: str = "attachment") -> str:
     return basename[:128]
 
 
+def in_source_order(
+    video: Iterator[PacketInfo], auxiliary: Iterator[AuxiliaryPacketInfo],
+    video_time_base: Fraction,
+) -> Iterator[tuple[str, PacketInfo | AuxiliaryPacketInfo]]:
+    """``("video" | "aux", packet)`` from two independently read demuxers,
+    merged by source timestamp."""
+    sentinel = object()
+    next_video, next_aux = next(video, sentinel), next(auxiliary, sentinel)
+    while next_video is not sentinel or next_aux is not sentinel:
+        if next_video is sentinel:
+            video_first = False
+        elif next_aux is sentinel:
+            video_first = True
+        else:
+            stamp = next_video.dts if next_video.dts != NO_TS else next_video.pts
+            video_s = float(stamp * video_time_base) if stamp != NO_TS else float("inf")
+            video_first = video_s <= next_aux.order_s
+        if video_first:
+            yield "video", next_video
+            next_video = next(video, sentinel)
+        else:
+            yield "aux", next_aux
+            next_aux = next(auxiliary, sentinel)
+
+
 def coded_side_data(codec_context) -> dict:
     """A stream's side data by name; empty on PyAV releases without
     ``CodecContext.coded_side_data`` (pyproject allows them), where container
@@ -114,6 +139,42 @@ def coded_side_data(codec_context) -> dict:
 def _source_identity(path: str) -> tuple[str, int, int]:
     stat = os.stat(path)
     return os.path.abspath(path), stat.st_size, stat.st_mtime_ns
+
+
+# MP4's text subtitles, which Matroska has no codec id for.
+_MP4_TEXT = "mov_text"
+
+
+def matroska_template(stream: av.stream.Stream) -> av.stream.Stream | None:
+    """What to copy ``stream`` into Matroska from: itself, a plain-text track
+    for MP4 text subtitles (``AuxiliaryTrack`` converts their packets), or
+    None for a track that Matroska cannot hold."""
+    if stream.codec_context is not None and stream.codec_context.name == _MP4_TEXT:
+        # The template keeps its container alive.
+        return av.open(io.BytesIO(b"1\n00:00:00,000 --> 00:00:01,000\n-\n"), format="srt").streams[0]
+    try:
+        with av.open(io.BytesIO(), "w", format="matroska") as probe:
+            probe.add_stream_from_template(stream)
+            probe.start_encoding()  # some are only refused by the header
+    except (av.FFmpegError, ValueError):
+        return None
+    return stream
+
+
+def _plain_text(packet: av.Packet) -> av.Packet | None:
+    """An MP4 text subtitle as plain text; None for the empty ones that fill
+    the gaps. The sample is a 16-bit length, the text, then its styling."""
+    data = bytes(packet)
+    text = data[2:2 + int.from_bytes(data[:2], "big")]
+    if text.startswith((b"\xfe\xff", b"\xff\xfe")):
+        text = text.decode("utf-16", "replace").encode()
+    if not text:
+        return None
+    plain = av.Packet(len(text))
+    plain.update(text)
+    plain.pts, plain.dts, plain.duration = packet.pts, packet.dts, packet.duration
+    plain.time_base = packet.time_base
+    return plain
 
 
 # SMPTE ST 2084 (PQ), the transfer HDR10+ accompanies.
@@ -307,15 +368,28 @@ class AuxiliaryTrack:
     blocked or cancelled independently during an epoch change without two
     threads ever touching one native container. Source reads may therefore be
     duplicated, but only the compact selected packets are sent to the client.
+
+    ``seekable=False`` is for a file that is read once, from its start: with
+    no seek there is no display state to restore, so every track that Matroska
+    can hold is there, bitmap subtitles included, and nothing is indexed.
+    ``left_out`` names the tracks it cannot hold.
     """
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, *, seekable: bool = True):
         self.path = path
         self._container = av.open(path)
         self._streams = [
             stream for stream in self._container.streams
             if stream.type in ("audio", "subtitle")
         ]
+        self.left_out: list[str] = []
+        if not seekable:
+            held = {s.index for s in self._streams if matroska_template(s) is not None}
+            self.left_out = [
+                f"{s.type} track {s.index}" + (f" ({s.codec_context.name})" if s.codec_context else "")
+                for s in self._streams if s.index not in held
+            ]
+            self._streams = [s for s in self._streams if s.index in held]
         # Matroska normally indexes video keyframes, not every audio packet.
         # Seeking this auxiliary-only demuxer against an audio stream can make
         # libav scan from a much earlier cue before packets() yields anything
@@ -325,7 +399,9 @@ class AuxiliaryTrack:
             iter(self._container.streams.video),
             next((stream for stream in self._streams if stream.type == "audio"), None),
         )
-        self._subtitle_streams = [stream for stream in self._streams if stream.type == "subtitle"]
+        self._subtitle_streams = [  # those to index for a seek
+            stream for stream in self._streams if stream.type == "subtitle" and seekable
+        ]
         if self._subtitle_streams and (
             not hasattr(av.Packet, "iter_sidedata")
             or any(stream.codec_context.name not in INDEXABLE_SUBTITLE_CODECS
@@ -339,7 +415,8 @@ class AuxiliaryTrack:
         # Non-contiguous [start, end) spans indexed by bounded seek lookbacks.
         self._index_windows: list[tuple[float, float]] = []
         self.subtitle_index_progress: tuple[float, float] | None = None
-        raw_attachments = list(self._container.streams.attachments)
+        # A file read once has them embedded from the source by the pipeline.
+        raw_attachments = list(self._container.streams.attachments) if seekable else []
         self.attachments = self._cached_attachment_info(path, raw_attachments)
         self.attachment_bytes = sum(attachment.size for attachment in self.attachments)
         self._lock = threading.Lock()
@@ -348,6 +425,8 @@ class AuxiliaryTrack:
         # create the replacement iterator on the asyncio/GUI thread.
         self._generation_lock = threading.Lock()
         self._iter_gen = 0
+        if not seekable:
+            return
         try:
             self._validate_matroska_mux(self.attachments)
         except Exception:
@@ -628,9 +707,14 @@ class AuxiliaryTrack:
                         continue
                 elif start_s < target_s and end_s <= target_s:
                     continue
+            stream_index = packet.stream.index
+            if packet.stream.codec_context.name == _MP4_TEXT:
+                packet = _plain_text(packet)
+                if packet is None:
+                    continue
             yield AuxiliaryPacketInfo(
                 packet=packet,
-                stream_index=packet.stream.index,
+                stream_index=stream_index,
                 order_s=order_s,
             )
 

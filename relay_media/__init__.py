@@ -6,5 +6,7 @@ from .demux import (  # noqa: F401
     AuxiliaryTrack,
     PacketInfo,
     VideoTrack,
+    in_source_order,
+    matroska_template,
     sanitize_attachment_name,
 )
