@@ -480,12 +480,11 @@ def test_a_seek_does_not_wait_for_the_mapper_to_drain(tmp_path):
     assert relay.errors == []
 
 
-def test_sessions_report_the_mapping_at_open_and_on_every_seek(tmp_path, monkeypatch):
-    """A server file whose first keyframe carries HDR10+ is mapped for SDR;
-    seek_ready says what each epoch is."""
-    plain = tmp_path / "plain.mkv"
-    _write_source(plain, frames=4)
-    with av.open(str(plain)) as source, av.open(str(tmp_path / "hdr10plus.mkv"), "w") as output:
+def _hdr10plus_file(tmp_path, frames=4):
+    """A PQ source whose bitstream itself carries HDR10+, as a server file must."""
+    plain, path = tmp_path / "plain.mkv", tmp_path / "hdr10plus.mkv"
+    _write_source(plain, frames=frames)
+    with av.open(str(plain)) as source, av.open(str(path), "w") as output:
         template = source.streams.video[0]
         stream = output.add_stream_from_template(template)
         length_size = hevc_nal_length_size(bytes(template.codec_context.extradata))
@@ -501,6 +500,13 @@ def test_sessions_report_the_mapping_at_open_and_on_every_seek(tmp_path, monkeyp
             rewritten.pts, rewritten.dts, rewritten.time_base = packet.pts, packet.dts, packet.time_base
             rewritten.is_keyframe, rewritten.stream = packet.is_keyframe, stream
             output.mux(rewritten)
+    return path
+
+
+def test_sessions_report_the_mapping_at_open_and_on_every_seek(tmp_path, monkeypatch):
+    """A server file whose first keyframe carries HDR10+ is mapped for SDR;
+    seek_ready says what each epoch is."""
+    _hdr10plus_file(tmp_path)
     mapper = _FakeMapper()
     seen = {}
 

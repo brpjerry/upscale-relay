@@ -103,7 +103,7 @@ MUX_MAX_INTERLEAVE_DELTA_US = 100_000
 # A file's muxer may wait longer for a sparse track, which keeps the tracks in
 # order. It holds the encoded video meanwhile: about 60 MB of a lossless one.
 FILE_MAX_INTERLEAVE_DELTA_US = 1_000_000
-# Keyframes at most this far apart in a file. A seek in it decodes from one,
+# Keyframes about this far apart in a file, at most. A seek in it decodes from one,
 # where a relay seek starts a new stream at the exact frame.
 FILE_KEYFRAME_INTERVAL_S = 4
 HIGH_BIT_DEPTH_MODES = ("hdr", "all")
@@ -975,6 +975,8 @@ class Pipeline:
             on_error=self._mapper_failed,
             on_lost=self._mapper_lost,
         )
+        if self._output is not None:
+            return proc  # a file has one epoch
         try:
             self._spare_mapper = self._spawn_mapper(mapping)
         except MapperError as error:  # this epoch maps; the next spawns its own

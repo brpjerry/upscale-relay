@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from ports import free_port_pair
+from test_display_mapping import _FakeMapper, _hdr10plus_file
 from relay_server import downloads as downloads_module
 from relay_server.library import LibraryPathError
 from relay_server.pipeline import FILE_KEYFRAME_INTERVAL_S, GrowingFile, Pipeline, PipelineCloseError
@@ -596,6 +597,27 @@ def test_an_hdr_download_keeps_its_depth_and_colour(tmp_path):
     with av.open(str(fetched)) as container:
         codec = container.streams.video[0].codec_context
         assert (codec.format.name, int(codec.color_trc)) == ("yuv420p10le", 16)
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_download_is_mapped_for_the_display_it_was_asked_for(tmp_path):
+    library, fetched = tmp_path / "library", tmp_path / "fetched.mkv"
+    library.mkdir()
+    source = _hdr10plus_file(library, frames=12)
+    mapper = _FakeMapper()
+
+    async def scenario(client):
+        job = await client.ends((await client.post(
+            source.name, high_bit_depth="hdr", display_target={"transfer": "sdr"}))["id"])
+        assert (job["state"], job["bit_depth"]) == ("ready", 10), job
+        assert job["color"] == {"primaries": 1, "transfer": 1, "matrix": 1, "range": "limited"}
+        fetched.write_bytes((await client.bytes(job["id"]))[2])
+
+    serve(tmp_path, library, scenario, display_mapper=mapper)
+    assert _video_pts(fetched) == _video_pts(source)
+    with av.open(str(fetched)) as container:
+        assert int(container.streams.video[0].codec_context.color_trc) == 1
+    assert len(mapper.spawned) == 1  # and no spare for a seek
 
 
 _ASS_HEADER = (
