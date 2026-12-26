@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from desktop_client.naming import display_name
+from desktop_client.naming import display_name, up_to_episode
 
 NAMES = [
     # Fansub releases: group, " - NN", release details in brackets and parentheses.
@@ -87,3 +87,15 @@ def test_setting_changes_only_the_shown_name(tmp_path):
     assert index.data(Qt.DisplayRole) == "03 · Tenkosaki"
     assert index.data(Qt.ToolTipRole).startswith(name)  # the real name stays at hand
     assert index.data(PROGRESS_ROLE) == "50%"
+
+
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize(("name", "expected"), [
+    ("[Group] Frieren - Beyond Journeys End - 05 (1080p) [ABCD1234].mkv", "[Group] Frieren - Beyond Journeys End - 05…"),
+    ("Some Show - S01E05 - An Episode With A Title.mkv", "Some Show - S01E05…"),
+    ("Show - 07.mkv", "Show - 07"),
+    ("A film (2024) [1080p].mkv", "A film (2024) [1080p].mkv"),  # no episode
+    ("13 · Honzuki no Gekokujou S4", "13 · Honzuki no Gekokujou S4"),  # readable already
+])
+def test_a_name_cut_for_a_narrow_place_keeps_its_episode(name, expected):
+    assert up_to_episode(name) == expected

@@ -1,7 +1,8 @@
 # Desktop library and playback preferences
 
-The desktop client keeps its Local and Server tree browsers. The controls below
-are shared by Linux and Windows; no protocol upgrade is required.
+The desktop client keeps its Local and Server tree browsers, and a Downloads tab
+for upscaled videos kept on this computer. The controls below are shared by Linux
+and Windows; no protocol upgrade is required.
 
 ## Finding a server
 
@@ -32,11 +33,12 @@ at least ten seconds that are more than 90 seconds from the end. The final
 watched state. Scrub previews, pending seeks, and intermediate reload positions
 are excluded from history.
 
-Both trees show watched state or percentage and last-played time. Right-click a
-video for **Mark watched** or **Mark unwatched**; marking unwatched clears its
-resume position. History keeps the 50 most recently played entries by default.
-The Library settings group permits a limit from 1 to 1,000. There is no separate
-Recent destination or history backup/import command.
+The Local and Server trees show watched state or percentage and last-played
+time, the Downloads tab the first two. Right-click a video for **Mark watched**
+or **Mark unwatched**; marking unwatched clears its resume position. History
+keeps the 50 most recently played entries by default. The Library settings group
+permits a limit from 1 to 1,000. There is no separate Recent destination or
+history backup/import command.
 
 Local identities use normalized absolute paths. Server identities combine the
 normalized configured hostname/IP and control port with the library-relative
@@ -51,15 +53,45 @@ never enters subdirectories or wraps to the beginning, and stops at directory
 end or on an open failure. Transport failures and direct local fallback playback
 do not auto-advance. Turning autoplay off leaves the browser context in place.
 
+## Upscaled downloads
+
+Right-click a video in the Server tab and choose **Download upscaled** to keep an
+upscaled copy, for example for a trip. The entry is there when the server offers
+downloads (`capabilities.downloads`), for single videos only. The copy is made
+with what playing the video now would use: model, stream quality, framing, resize
+algorithm, 10-bit setting, and the size of the full player on this screen. Later
+changes to the settings do not touch it. One thing differs from playing: with HDR
+output on, Dolby Vision and HDR10+ are applied for the screen as it is in
+fullscreen, because a file cannot be mapped again when the window changes.
+
+The server renders the video, and the client fetches it meanwhile. The Downloads
+tab shows the progress and the time left, and every row ends in the action that
+fits it: cancel, try again, or delete. Playing something else, disconnecting the
+player from the server, and closing the player are all fine: a download goes on
+where it was once the player runs and the server answers. A server that restarted
+has forgotten its renders, so the client asks again and starts that file over.
+
+Finished videos play from disk without a server, HDR included. Double-click one.
+Watched state and resume position are those of the library video, so a stream goes
+on where the download was left and the other way round. Autoplay goes on to the
+next finished, unwatched download from the same library folder. Deleting a finished
+video removes the file and asks first.
+
+Files go to **Settings → Downloads → Folder**, `Upscale Relay` in the Videos folder
+by default. A changed folder is for new downloads only. A name that is taken gets a
+number. While it is fetched a file is called `<name>.<job>.part`. With several
+player windows open, the first one runs the downloads.
+
 ## Sorting and browser restoration
 
-The persisted **Name / Newest** preference applies to both trees. Directories
-come first; names are compared without case, including timestamp tie-breaks.
+The persisted **Name / Newest** preference applies to both trees and to finished
+downloads. Directories come first; names are compared without case, including
+timestamp tie-breaks.
 Server requests send `sort=name` or `sort=mtime` only when that key is advertised
 in `library_sort`. Older servers keep their supported name order while the
 client retains the selected preference.
 
-The selected Local/Server tab and each endpoint's expanded folders, selected
+The selected tab and each endpoint's expanded folders, selected
 path, and scroll anchor survive refreshes and session transitions. Restoration
 loads ancestors before descendants and at most ten pages per directory. Removed
 paths fall back to the nearest available ancestor. Without library capability,

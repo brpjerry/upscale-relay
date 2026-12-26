@@ -45,7 +45,9 @@ Keep `AGENTS.md` and `CLAUDE.md` identical apart from the heading.
   `QPalette` and style sheets use `palette(...)` references so accent changes
   stay a ~2 ms palette update rather than a ~70 ms style-sheet re-polish.
   `naming.py` owns optional readable file names (display-only: sorting, history
-  keys, tooltips, and playback keep real names). HDR output uses `hdr_view.py`
+  keys, tooltips, and playback keep real names). `downloads.py` (Qt-free) fetches
+  upscaled downloads over HTTP while the server renders them;
+  `downloads_panel.py` is their tab. HDR output uses `hdr_view.py`
   (native Wayland PQ surface + overlay mirror), `hdr_output.py` (Wayland
   `wp_color_management_v1` / Windows DXGI), and `hdr_d3d11.py` (opt-in Windows
   prototype).
@@ -128,6 +130,16 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   Progress saves every 5 s; resume skips the first 10 s and final 90 s (final
   90 s counts as watched). Autoplay defaults on and advances through unwatched
   siblings in name order only after confirmed epoch EOS.
+- `downloads.py` owns the downloads and depends on neither the player's
+  `RelayClient` nor its connection. Its state changes only on the loop's thread;
+  requests and file work run on worker threads of their own (transfers last an
+  hour, and the loop's executor is small). A partial file belongs to one job id:
+  another job's bytes never continue it. Save before each step a crash could
+  repeat (`request_id` before the POST, the final name before the rename). A
+  lock file lets only one player window run them. The POST sends
+  `relay_client_core.settings_fields(...)`, the same as `open_session`: a new
+  session setting belongs there. A playing download has the source `local` and
+  `_playing_download` set, and keeps the library video's history key.
 - The model selector keeps a saved model the server still lists; with none
   saved (fresh install) it takes the server's first `capabilities.models`
   entry (Auto when offered). `AppSettings.model` reads `passthrough` until a

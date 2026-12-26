@@ -406,6 +406,24 @@ class SessionConfig:
     resume: bool = True
 
 
+def settings_fields(cfg: SessionConfig, capabilities: dict) -> dict:
+    """The fields of ``open_session`` that say how to upscale, as this server
+    understands them. ``POST /downloads`` takes the same ones."""
+    fields = {
+        "model": cfg.model,
+        "quality_tier": cfg.quality_tier,
+        "display": {"w": cfg.display_w, "h": cfg.display_h},
+        "fit_mode": cfg.fit_mode,
+    }
+    if cfg.resize_algorithm is not None:
+        fields["resize_algorithm"] = cfg.resize_algorithm
+    if cfg.high_bit_depth and capabilities.get("high_bit_depth"):
+        fields["high_bit_depth"] = cfg.high_bit_depth
+        if cfg.display_target is not None and capabilities.get("display_mapping"):
+            fields["display_target"] = cfg.display_target.to_wire()
+    return fields
+
+
 def _same_server(server_id: str | None, capabilities: dict) -> bool:
     """Whether ``capabilities`` come from the server with ``server_id``
     (None: it gave none, and host and port are all there is to go by)."""
@@ -1224,10 +1242,9 @@ class RelayClient:
         self.buffer_target_ms = None  # the consumer sizes it for this session
         video, duration_s, chapters = None, None, []
         capabilities = self.capabilities or {}
-        maps_display = bool(cfg.high_bit_depth and cfg.display_target is not None
-                            and capabilities.get("high_bit_depth") and capabilities.get("display_mapping"))
+        settings = settings_fields(cfg, capabilities)
         if cfg.source == "uplink":
-            owner = _SourceOpening(cfg.path, probe_hdr10plus=maps_display)
+            owner = _SourceOpening(cfg.path, probe_hdr10plus="display_target" in settings)
             # Use an executor Future, not another asyncio Task: cancellation
             # of all loop tasks must not discard a native worker's result.
             opening = self._loop.run_in_executor(None, owner.run)
@@ -1264,19 +1281,10 @@ class RelayClient:
         fields = {
             "source": source,
             "file": file_info,
-            "model": model,
-            "quality_tier": cfg.quality_tier,
-            "display": {"w": cfg.display_w, "h": cfg.display_h},
-            "fit_mode": cfg.fit_mode,
+            **settings,
             "aux_tracks": cfg.aux_tracks,
             "aux_attachments": cfg.aux_attachments,
         }
-        if cfg.resize_algorithm is not None:
-            fields["resize_algorithm"] = cfg.resize_algorithm
-        if cfg.high_bit_depth and capabilities.get("high_bit_depth"):
-            fields["high_bit_depth"] = cfg.high_bit_depth
-        if maps_display:
-            fields["display_target"] = cfg.display_target.to_wire()
         if buffer_target_ms is not None:
             fields["buffer_target_ms"] = buffer_target_ms
         if cfg.resume and capabilities.get("session_resume") is True:

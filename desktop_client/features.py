@@ -6,18 +6,25 @@ from dataclasses import asdict
 from pathlib import Path, PurePosixPath
 import time
 
-from PySide6.QtCore import QStandardPaths, Qt, QTimer
-from PySide6.QtWidgets import QComboBox, QFormLayout, QGroupBox, QLabel, QLineEdit, QMenu, QSpinBox
+from PySide6.QtCore import QLockFile, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QSpinBox,
+)
+from qasync import asyncSlot
+
+from relay_client_core import settings_fields
 
 from .browser_state import PROGRESS_ROLE, BrowserStore
 from .naming import display_name
 from .diagnostics import ClientLog
 from .discovery import ServerDiscovery
+from .downloads import DownloadManager
 from .history import HistoryStore, source_key
 from .playback_state import PlaybackSnapshot, Transitions
 from .settings import FAST_FORWARD_MAX_S, MPV_DEFAULTS
-from .theme import style_menu
-from .widgets import AccentPicker, FlatSwitch, SegmentedSwitch
+from .theme import Icons, style_menu
+from .widgets import AccentPicker, FlatSwitch, IconButton, SegmentedSwitch
 
 
 class DesktopFeatures:
@@ -43,6 +50,9 @@ class DesktopFeatures:
         self.client_log.record("application_start")
         self.discovery = ServerDiscovery(self._nearby_changed,
             lambda message: self.client_log.record("discovery_failure", message=message))
+        # None while another player window has the downloads (_take_downloads).
+        self.downloads: DownloadManager | None = None
+        self._downloads_lock = None
 
     def _init_feature_controls(self, layout):
         def group(title):
@@ -128,6 +138,19 @@ class DesktopFeatures:
             "parentheses, with the episode number first. The full name stays in the tooltip.")
         self.simplify_names_check.toggled.connect(self._set_simplify_names)
         form.addRow(self.simplify_names_check)
+        form = group("Downloads")
+        self.downloads_dir_edit = QLineEdit(self.settings.downloads_dir)
+        self.downloads_dir_edit.setToolTip("Where new upscaled downloads are saved")
+        self.downloads_dir_edit.editingFinished.connect(
+            lambda: self._set_downloads_dir(self.downloads_dir_edit.text()))
+        browse = IconButton(Icons.folder, size=32, icon_size=18)
+        browse.setToolTip("Choose a folder")
+        browse.clicked.connect(self._choose_downloads_dir)
+        folder_row = QHBoxLayout()
+        folder_row.setSpacing(4)
+        folder_row.addWidget(self.downloads_dir_edit, stretch=1)
+        folder_row.addWidget(browse)
+        form.addRow("Folder", folder_row)
         form = group("Appearance")
         self.theme_switch = SegmentedSwitch([("Auto", "auto"), ("Dark", "dark"), ("Light", "light")])
         self.theme_switch.set_current(self.settings.theme_mode)
@@ -159,7 +182,15 @@ class DesktopFeatures:
         layout.addStretch(1)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._local_history_menu)
+        if self.browser_state.tab == "Downloads":
+            self.browser_panel.setCurrentWidget(self.downloads_panel)
         self.browser_panel.currentChanged.connect(self._browser_tab_changed)
+        self.downloads_panel.play_requested.connect(self.on_download_activated)
+        self.downloads_panel.remove_requested.connect(self._ask_to_remove_download)
+        self.downloads_panel.retry_requested.connect(self._retry_download)
+        self.downloads_panel.folder_requested.connect(self.on_open_downloads_folder)
+        self.downloads_panel.watched_requested.connect(self._mark_download)
+        self._take_downloads()
         self.seek_slider.sliderMoved.connect(self._scrub_preview)
         self.seek_slider.cancelled.connect(self._cancel_scrub)
         self._browser_save_timer = QTimer(self)
@@ -184,6 +215,9 @@ class DesktopFeatures:
         except RuntimeError:
             return
         self.client_log.install_hooks(loop)
+        self._services_started = True
+        if self.downloads is not None:
+            self.downloads.start()
         if self.options.discovery:
             self._discovery_task = asyncio.create_task(self.discovery.start())
 
@@ -299,6 +333,10 @@ class DesktopFeatures:
         if time.monotonic() - self._last_history_save >= 5:
             self._save_history()
         self._apply_pending_defaults()
+        if self.downloads is None:
+            self._take_downloads()  # the other player may have closed
+        elif any(item.state == "active" for item in self.downloads.items):
+            self._show_downloads()
         path = self.client_log.path or self.client_log.root
         self.log_path_label.setText(f"{path}" + (f"\nLogging stopped: {self.client_log.error}" if self.client_log.error else ""))
 
@@ -383,6 +421,7 @@ class DesktopFeatures:
 
     def _refresh_history_labels(self):
         self.local_proxy.invalidate()
+        self._show_downloads()
         if self.server_model is None:
             return
         def visit(parent):
@@ -403,6 +442,9 @@ class DesktopFeatures:
             return
         menu = QMenu(tree)
         style_menu(menu)
+        if source == "server_file" and self.downloads is not None and self._server_caps.get("downloads") is True:
+            menu.addAction("Download upscaled").triggered.connect(lambda: self._download_upscaled(path))
+            menu.addSeparator()
         key = self._key_for(source, path)
         for label, watched in (("Mark watched", True), ("Mark unwatched", False)):
             action = menu.addAction(label)
@@ -425,13 +467,160 @@ class DesktopFeatures:
             self._history_menu(self.server_tree, point, "server_file", index.data(Qt.UserRole))
 
     def _browser_tab_changed(self, _index):
-        if not self._restoring_browser:
-            self.browser_state.tab = self.browser_panel.tabText(self.browser_panel.currentIndex())
-            self.browser_state.save()
+        # Also while a listing loads: it ends by showing the tab named here.
+        self.browser_state.tab = self.browser_panel.tabText(self.browser_panel.currentIndex())
+        self.browser_state.save()
+        if self.browser_panel.currentWidget() is self.downloads_panel:
+            self._show_downloads()
+            self.on_downloads_shown()
 
     def _capture_browser(self):
         if not self._restoring_browser:
             self.browser_state.capture(self._listing_endpoint, self.server_tree, self.server_model)
+
+    # -- downloads -----------------------------------------------------------
+
+    def _take_downloads(self):
+        """Own the downloads, unless another player window does: two of them
+        would write the same files."""
+        if self._closing:
+            return
+        root = self.options.lock_root or (
+            Path(QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation)) / "upscale-relay")
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass  # the lock then fails, and says so
+        if self._downloads_lock is None:
+            self._downloads_lock = QLockFile(str(root / "downloads.lock"))
+            self._downloads_lock.setStaleLockTime(0)  # only a dead process's lock is stale
+        if not self._downloads_lock.tryLock(0):
+            self.downloads_panel.show_message(
+                "Another open player window is looking after the downloads."
+                if self._downloads_lock.error() == QLockFile.LockFailedError
+                else f"Downloads are off: could not write to {root}.")
+            return
+        self.settings._qs.sync()  # what the other window saved
+        self.downloads = DownloadManager(
+            self.settings._qs, lambda host, port: self.credentials.get(host, port),
+            self._show_downloads, self.client_log.record)
+        self.downloads_panel.show_message("")
+        self._show_downloads()
+        if getattr(self, "_services_started", False):
+            self.downloads.start()
+
+    def _show_downloads(self):
+        if self.downloads is None:
+            return
+        # Unfinished ones first, as they were asked for; then the videos, in
+        # the order chosen for the libraries (copies of one, as asked for).
+        def order(item):
+            if item.state != "done":
+                return 0, 0, "", item.added
+            newest = self.settings.browser_sort == "mtime"
+            return 1, -item.ended if newest else 0, item.name.casefold(), item.added
+
+        def watched(item):
+            entry = self.history.entries.get(item.history_key)
+            return entry.progress or None if entry else None
+
+        self.downloads_panel.refresh(sorted(self.downloads.items, key=order), self._shown_name, watched)
+
+    def _download_upscaled(self, path):
+        if self.client is None or self.downloads is None:
+            return
+        config = self._session_config(path, "server_file", self._download_display_target())
+        item, new = self.downloads.add(
+            host=self.client.host, port=self.client.port, server_id=self._server_caps.get("server_id"),
+            path=path, settings=settings_fields(config, self._server_caps), folder=self.settings.downloads_dir)
+        self.statusBar().showMessage(
+            f"Added to Downloads: {item.name}" if new else f"Already downloading {item.name}", 5000)
+
+    def _retry_download(self, id_):
+        item = self.downloads.get(id_) if self.downloads else None
+        if item is not None:
+            self.downloads.retry(item)
+
+    def _mark_download(self, id_, watched):
+        item = self.downloads.get(id_) if self.downloads else None
+        if item is not None:
+            self._mark_history(item.history_key, watched)
+
+    def _ask_to_remove_download(self, id_):
+        """A finished video is deleted only after asking; what is not finished
+        goes at once."""
+        item = self.downloads.get(id_) if self.downloads else None
+        if item is None:
+            return
+        if item.state != "done":
+            self.on_remove_download(id_)
+            return
+        # Never exec(): a nested event loop re-enters asyncio tasks.
+        box = QMessageBox(QMessageBox.Question, "Delete download",
+                          f"Delete this video from your computer?\n\n{item.file}", QMessageBox.Cancel, self)
+        box.setTextFormat(Qt.PlainText)
+        delete = box.addButton("Delete", QMessageBox.DestructiveRole)
+        delete.clicked.connect(lambda: self.on_remove_download(id_))
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        box.open()
+
+    @asyncSlot(str)
+    async def on_remove_download(self, id_):
+        item = self.downloads.get(id_) if self.downloads else None
+        if item is None:
+            return
+        waits = []
+        if self._playing_download is item:
+            await self._run_transition(self._stop_session)
+            waits = [0.1, 0.3, 1.0]  # Windows keeps the file until mpv has closed it
+        while True:
+            try:
+                await self.downloads.remove(item)
+                return
+            except OSError as err:
+                if not waits:
+                    self._error("Could not delete the video", str(err))
+                    return
+            await asyncio.sleep(waits.pop(0))
+
+    @asyncSlot()
+    async def on_downloads_shown(self):
+        if self.downloads is not None:
+            await self.downloads.check_files()
+
+    @asyncSlot(str)
+    async def on_open_downloads_folder(self, id_):
+        item = self.downloads.get(id_) if id_ and self.downloads else None
+        folder = Path(item.file).parent if item is not None else Path(self.settings.downloads_dir)
+        try:
+            await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
+        except OSError as err:
+            self._error("Could not open the folder", str(err))
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def _set_downloads_dir(self, text):
+        """For new downloads; one under way stays where it began."""
+        folder = Path(text.strip()).expanduser() if text.strip() else None
+        if folder is not None and not folder.is_absolute():
+            self.statusBar().showMessage(f"not a full path: {text}", 5000)
+        elif str(folder or "") != self.settings.downloads_dir:
+            self.settings.downloads_dir = str(folder or "")
+        self.downloads_dir_edit.setText(self.settings.downloads_dir)
+
+    def _choose_downloads_dir(self):
+        dialog = QFileDialog(self, "Choose the downloads folder", self.settings.downloads_dir)
+        dialog.setFileMode(QFileDialog.Directory)
+        dialog.setOption(QFileDialog.ShowDirsOnly)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.fileSelected.connect(self._set_downloads_dir)
+        dialog.open()  # never exec()
+
+    async def _close_downloads(self):
+        if self.downloads is not None:
+            await self.downloads.close()
+        if self._downloads_lock is not None:
+            self._downloads_lock.unlock()
 
     def _scrub_preview(self, value):
         if self._duration_s is not None:

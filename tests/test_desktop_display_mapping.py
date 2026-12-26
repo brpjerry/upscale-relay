@@ -68,6 +68,19 @@ def test_the_target_is_where_an_hdr_video_would_be_shown(displays, display, fiel
     assert player.display_target() == expected
 
 
+# Bugs caught: 0, False positives: 0
+@pytest.mark.parametrize(("display", "fields", "transfer"), [
+    (HDR_DISPLAY, {}, "pq"),
+    (SDR_DISPLAY, {}, "pq"),  # the compositor switches for a fullscreen HDR video
+    (SDR_DISPLAY, {"_auto_hdr_refused": {SDR_DISPLAY.source}}, "sdr"),  # or was seen not to
+    (SDR_DISPLAY, {"_hdr_enabled": False}, "sdr"),
+])
+def test_a_downloads_target_is_that_of_fullscreen_from_any_window(displays, display, fields, transfer):
+    displays[0] = display
+    player, _stale = _mapped_player(None, window=_window(False), **fields)
+    assert player.display_target(fullscreen=True).transfer == transfer
+
+
 def test_without_hdr_presentation_the_target_is_sdr(displays, monkeypatch):
     monkeypatch.setattr(hdr_output, "presentation_supported", lambda app=None: False)
     displays[0] = HDR_DISPLAY

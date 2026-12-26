@@ -74,6 +74,17 @@ def _is_tech_word(word: str) -> bool:
     return bool(_TECH.match(word.strip("-_.")) or _TECH.match(word.split("-")[0]))
 
 
+def up_to_episode(filename: str) -> str:
+    """``filename`` cut after its episode number, for a place too narrow for all
+    of it; unchanged if it has none, or begins with it."""
+    stem = _EXTENSION.sub("", filename)
+    for pattern in (_SEASON_EPISODE, _CROSS, _DASH_NUMBER, _EPISODE_WORD):
+        match = pattern.search(stem)
+        if match and match.start():
+            return stem[:match.end()] + ("…" if match.end() < len(stem) else "")
+    return filename
+
+
 def display_name(filename: str) -> str:
     """The readable form of ``filename``; the name itself when nothing is left."""
     stem = _EXTENSION.sub("", filename)
