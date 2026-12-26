@@ -79,6 +79,7 @@ from .config_window import ConfigWindow
 from .presets_window import TabSaveReport
 from .display_mapping import DisplayMapper
 from .pairing import CODE_LIFETIME_S, Pairing
+from .downloads import default_downloads_dir
 from .server import RelayServer
 from .server_id import load_or_create_server_id
 from .user_service import (
@@ -527,6 +528,7 @@ class ServerController:
                 display_mapper=self._display_mapper,
                 pairing=Pairing() if s.require_pairing else None,
                 reuse_held_frames=s.reuse_held_frames,
+                downloads_dir=default_downloads_dir(),
             )
             server.event_callback = self.event_callback
             try:
