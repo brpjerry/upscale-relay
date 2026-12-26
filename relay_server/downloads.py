@@ -48,8 +48,8 @@ _EXPIRY_CHECK_S = 600.0
 # Renders leave this much of the disk free.
 MIN_FREE_BYTES = 2 * 1024 ** 3
 _SPACE_CHECK_S = 2.0
-# How long the space of the last fetched file may take to show: it is deleted
-# in a thread, and Btrfs counts it as free only with its next commit (30 s).
+# How long the space of the last fetched file may take to show: Btrfs counts it
+# as free only with its next commit (measured: 30 s after the file was deleted).
 _SPACE_GRACE_S = 60.0
 # More jobs than anyone queues by hand; a client gone wrong stops here.
 MAX_JOBS = 200
@@ -168,11 +168,6 @@ class Job:
         }
 
 
-def _without_id(job: Job, text: str) -> str:
-    """For a log: an OSError names the file, and so the whole job id."""
-    return text.replace(job.id, job.id[:8])
-
-
 def _error(status: int, code: str, message: str) -> web.Response:
     return web.json_response({"error": code, "message": message}, status=status)
 
@@ -210,7 +205,7 @@ class Downloads:
         except OSError as error:
             log.warning("downloads are off: cannot use %s: %s", self.directory, error)
             return
-        self.running, self._stopping = True, False
+        self.running = True
         self._runner = asyncio.create_task(self._run())
         self._expiry = asyncio.create_task(self._expire())
 
@@ -237,7 +232,6 @@ class Downloads:
             task.cancel()
         for job in list(self._jobs.values()):
             self._drop(job)
-            job.checked.set()  # a check canceled before its first step does not
         self._wake.set()
         if self._runner is not None:
             await self._runner  # its render ends within the pipeline's close timeout
@@ -328,8 +322,7 @@ class Downloads:
             job.state = "failed"
             log.info("download %s: canceled", job.id[:8])
         except Exception as error:
-            job.state = "failed"
-            job.error = _without_id(job, str(error) or repr(error))
+            job.state, job.error = "failed", str(error) or repr(error)
             if isinstance(error, _TeardownFailed):
                 self._server.latch_teardown_error(f"download-{job.id[:8]}", error.__cause__)
             elif not isinstance(error, _Failed):
@@ -354,8 +347,6 @@ class Downloads:
         track = auxiliary = pipeline = None
         teardown_error: BaseException | None = None
         try:
-            # Again: it is in a cache, which people empty.
-            self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
             self._wait_for_space(job)  # before it takes the GPU
             if job.stop.is_set():
                 raise _Stopped
@@ -446,6 +437,8 @@ class Downloads:
                 raise _Failed(job.problem or "canceled")
         if job.problem:  # what failed did not keep the rest from ending
             raise _Failed(job.problem)
+        if not pipeline.stats.frames_out:  # e.g. a file that is not all there yet
+            raise _Failed("The source has no video that can be decoded")
 
     def _wait_for_space(self, job: Job) -> None:
         """Hold the render while the disk is nearly full and a finished file is
@@ -603,12 +596,8 @@ class Downloads:
             await self._send(request, response, job.file, start, end)
         except ConnectionError:
             pass  # the client left, or the job was deleted
-        except (FileNotFoundError, EOFError):
-            log.warning("download %s: someone deleted or cut its file", job.id[:8])
-            self._drop(job)  # the client finds it gone and posts it again
         except OSError as error:
-            log.warning("download %s: reading failed: %s", job.id[:8],
-                        _without_id(job, str(error)))
+            log.warning("download %s: reading failed: %s", job.id[:8], error.strerror or error)
             transport.abort()  # a short body must not look complete
         finally:
             del job.readers[asyncio.current_task()]
@@ -627,7 +616,7 @@ class Downloads:
             while left:
                 chunk = await asyncio.to_thread(file.read, min(left, _READ_BYTES))
                 if not chunk:
-                    raise EOFError
+                    raise OSError("the file is shorter than it was")
                 await response.write(chunk)
                 left -= len(chunk)
             await response.write_eof()

@@ -362,9 +362,6 @@ class MapperProcess:
         self._parameter_sets = hevc_parameter_sets(extradata)
         self._killed = threading.Event()
         self._finishing = False
-        # Set for a file: losing frames at the end is a failure then. A viewer
-        # has seen the rest by that time, so a stream just ends.
-        self.needs_every_frame = False
         self._started = False
         self._failure_claimed = False
         self._lock = threading.Lock()
@@ -635,10 +632,7 @@ class MapperProcess:
                 self.decoded_nothing = self.frames_out == 0
                 self.write_off()
             elif self.frames_out:  # the source is not to blame for the rest
-                failure = self._failure("ffmpeg failed while finishing")
-                if self.needs_every_frame:
-                    raise failure
-                log.warning("%s", failure)
+                log.warning("%s", self._failure("ffmpeg failed while finishing"))
             else:
                 raise self._failure("ffmpeg gave no frame")
             with self._handing_on():

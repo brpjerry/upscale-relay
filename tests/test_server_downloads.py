@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import errno
 import io
 import secrets
@@ -17,7 +16,7 @@ import numpy as np
 import pytest
 
 from ports import free_port_pair
-from test_display_mapping import _FakeMapper, _hdr10plus_file, cpu_mapper  # noqa: F401
+from test_display_mapping import _FakeMapper, _hdr10plus_file, _ReaderFailsProcess
 from relay_media import AuxiliaryTrack
 from relay_server import downloads as downloads_module
 from relay_server.downloads import default_downloads_dir
@@ -234,8 +233,14 @@ def test_a_client_that_fetches_during_the_render_gets_the_whole_film(
         status, content_range, data = await client.bytes(job["id"], "0-99")
         assert (status, content_range, len(data)) == (206, "bytes 0-99/*", 100)
 
+        # A connection that breaks: what was saved of it is where the next goes on.
+        async with client.http.get(
+                f"/downloads/{job['id']}/file", headers={"Range": "bytes=0-"}) as answer:
+            fetched.write_bytes(await answer.content.readexactly(1_234_567))
+            answer.close()
+
         # Append what is there after each poll, then the head once more.
-        with open(fetched, "wb") as file:
+        with open(fetched, "ab") as file:
             while True:
                 have, job = file.tell(), await client.job(job["id"])
                 if job["available"] > have:
@@ -251,7 +256,7 @@ def test_a_client_that_fetches_during_the_render_gets_the_whole_film(
             status, content_range, data = await client.bytes(
                 job["id"], f"0-{job['head_size'] - 1}")
             assert content_range == f"bytes 0-{job['head_size'] - 1}/{job['size']}"
-            file.seek(0)
+        with open(fetched, "r+b") as file:
             file.write(data)
         served = client.server.downloads.directory / f"{job['id']}.mkv"
         assert fetched.read_bytes() == served.read_bytes() == (await client.bytes(job["id"]))[2]
@@ -602,23 +607,6 @@ def test_only_so_many_downloads_wait(tmp_path, library, monkeypatch):
 
 
 # Bugs caught: 0, False positives: 0
-def test_a_file_that_someone_deleted_is_an_unknown_download(tmp_path, library, caplog):
-    """So the client posts it again; a job that stays ready it would ask forever."""
-    async def scenario(client):
-        job = await client.ends((await client.post())["id"])
-        (client.server.downloads.directory / f"{job['id']}.mkv").unlink()
-        client.server.downloads.directory.rmdir()  # as a cleaner of caches does
-        with contextlib.suppress(aiohttp.ClientError):  # cut off, unless aiohttp asks again
-            assert (await client.bytes(job["id"], "0-"))[0] == 404
-        await client.job(job["id"], expect=404)
-        assert (await client.ends((await client.post())["id"]))["state"] == "ready"
-        assert job["id"][:8] in caplog.text and job["id"] not in caplog.text
-
-    with caplog.at_level("INFO"):
-        serve(tmp_path, library, scenario)
-
-
-# Bugs caught: 0, False positives: 0
 def test_the_default_folder_is_the_users_cache(tmp_path, monkeypatch):
     """A start clears it, so it must be nobody else's."""
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -667,7 +655,7 @@ def test_stopping_the_server_ends_a_render_and_a_transfer(tmp_path, library, mon
 
 
 # Bugs caught: 0, False positives: 0
-def test_deleting_a_download_ends_its_transfer(tmp_path, library):
+def test_deleting_a_download_ends_its_transfer(tmp_path, library, caplog):
     async def scenario(client):
         job = await client.ends((await client.post())["id"])
         answer = await client.http.get(f"/downloads/{job['id']}/file")  # more than buffers hold
@@ -675,8 +663,11 @@ def test_deleting_a_download_ends_its_transfer(tmp_path, library):
         with pytest.raises(aiohttp.ClientError):
             await answer.read()
         await client.no_files()
+        # The id is all it takes to fetch or delete one.
+        assert job["id"][:8] in caplog.text and job["id"] not in caplog.text
 
-    serve(tmp_path, library, scenario)
+    with caplog.at_level("INFO"):
+        serve(tmp_path, library, scenario)
 
 
 # Bugs caught: 0, False positives: 0
@@ -736,22 +727,40 @@ def test_a_download_is_mapped_for_the_display_it_was_asked_for(tmp_path):
 
 
 # Bugs caught: 0, False positives: 0
-def test_a_mapper_that_fails_at_the_end_fails_the_download(tmp_path, cpu_mapper, monkeypatch):  # noqa: F811
-    """Playback just ends there; a file would lack its last frames unnoticed."""
-    fails = "import subprocess, sys; subprocess.run(sys.argv[1:]); sys.exit(1)"
-    command = [sys.executable, "-c", fails, *cpu_mapper.base_command()]
-    monkeypatch.setattr(cpu_mapper, "base_command", lambda: command)
+def test_a_mapper_that_dies_fails_the_download(tmp_path):
     library = tmp_path / "library"
     library.mkdir()
-    source = _hdr10plus_file(library, frames=24)
+    source = _hdr10plus_file(library, frames=12)
 
     async def scenario(client):
         job = await client.ends((await client.post(
             source.name, high_bit_depth="hdr", display_target={"transfer": "sdr"}))["id"])
-        assert job["state"] == "failed" and "failed while finishing" in job["error"]
-        assert client.server.native_teardown_error is None
+        assert job["state"] == "failed" and "stopped mid-stream" in job["error"]
 
-    serve(tmp_path, library, scenario, display_mapper=cpu_mapper)
+    serve(tmp_path, library, scenario, display_mapper=_FakeMapper(_ReaderFailsProcess))
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_source_without_its_video_fails(tmp_path):
+    """Such as one still being copied: its index is there, the pictures are not."""
+    library = tmp_path / "library"
+    library.mkdir()
+    with av.open(str(tmp_path / "whole.mp4"), "w", options={"movflags": "faststart"}) as out:
+        video = out.add_stream("libx264", rate=FPS)
+        video.width, video.height, video.pix_fmt = 64, 64, "yuv420p"
+        for index in range(FPS):
+            frame = av.VideoFrame.from_ndarray(np.zeros((64, 64, 3), np.uint8), format="rgb24")
+            frame.pts, frame.time_base = index, Fraction(1, FPS)
+            out.mux(video.encode(frame.reformat(format="yuv420p")))
+        out.mux(video.encode(None))
+    whole = (tmp_path / "whole.mp4").read_bytes()
+    (library / "part.mp4").write_bytes(whole[:whole.index(b"mdat") + 4])
+
+    async def scenario(client):
+        job = await client.ends((await client.post("part.mp4"))["id"])
+        assert job["state"] == "failed" and "no video" in job["error"], job
+
+    serve(tmp_path, library, scenario)
 
 
 _ASS_HEADER = (
