@@ -49,6 +49,9 @@ class DownloadsServer:
         self.answer = None  # instead of doing anything
         self.cut_after = None  # bytes of the next transfer, before the connection goes
         self.hold_after = None  # bytes of the next transfer, which then stands still
+        self.at_most = None  # bytes in one answer, which is then a shorter range
+        self.lose_deletes = 0  # answers to DELETE
+        self.garble = 0  # answers about a job that end in the middle
         self.host, self.port = "127.0.0.1", 0
 
     @property
@@ -83,15 +86,21 @@ class DownloadsServer:
         if request.method == "DELETE":
             self.deleted.append(id_)
             self.jobs.pop(id_, None)
+            if self.lose_deletes:
+                self.lose_deletes -= 1
+                request.transport.close()
             return web.Response(status=204)
         job = self.jobs.get(id_)
         if job is None:
             return web.json_response({"error": "unknown_download", "message": "no such job"}, status=404)
         if not request.path.endswith("/file"):
+            if self.garble:
+                self.garble -= 1
+                return web.Response(body=b'{"id": "', content_type="application/json")
             return web.json_response(job.wire())
         start, end = map(int, re.fullmatch(r"bytes=(\d+)-(\d+)", request.headers["Range"]).groups())
         self.ranges.append((id_, start, end))
-        data = job.file()[start:end + 1]
+        data = job.file()[start:end + 1][:self.at_most]
         if not data:
             return web.Response(status=416)
         size = len(job.content) if job.state == "ready" else "*"

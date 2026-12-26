@@ -187,13 +187,38 @@ def test_cancelling_ends_the_render_and_leaves_no_file(box):
             assert manager.items == []
             await until(lambda: not server.jobs)
             assert files(box.folder) == []
-            # One cancelled before the server has answered leaves no job either.
+            # Nor does one whose job the server never got to tell.
+            server.lose_answers = 1
             item = box.add(manager, server, "Show/02.mkv")
+            await until(lambda: server.jobs)
             await manager.remove(item)
             await until(lambda: not manager._items)
             assert not server.jobs
             await manager.close()
             assert box.manager()._items == {}
+    asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_partial_file_that_cannot_be_deleted_is_not_forgotten(box, monkeypatch):
+    async def scenario():
+        async with DownloadsServer().running() as server:
+            manager = box.manager()
+            item = box.add(manager, server)
+            await until(lambda: server.jobs)
+            server.job.render(5000)
+            await until(lambda: item.have == 5000)
+            with monkeypatch.context() as patch:
+                def refuse(path, missing_ok=False):
+                    raise PermissionError(errno.EACCES, "Permission denied")
+                patch.setattr(Path, "unlink", refuse)
+                await manager.remove(item)
+                await until(lambda: item.state == "failed")
+            assert "Permission denied" in item.status and manager.items == [item]
+            await manager.remove(item)
+            await until(lambda: not manager._items)
+            assert files(box.folder) == [] and not server.jobs
+            await manager.close()
     asyncio.run(scenario())
 
 
@@ -261,6 +286,13 @@ def test_a_finished_file_never_replaces_another_and_stays_in_its_folder(box):
             assert files(box.folder) == ["01 (2).mkv", "01 (3).mkv", "01.mkv"]
             assert (box.folder / "01.mkv").read_bytes() == b"mine"
             assert {Path(item.file).read_bytes() for item in items} == contents and len(contents) == 2
+            # Nor does it take the place of one that is gone but still listed.
+            Path(items[0].file).unlink()
+            third = box.add(manager, server, "Show C/01.mkv")
+            await until(lambda: server.jobs)
+            server.job.finish()
+            await until(lambda: third.state == "done")
+            assert third.file not in (items[0].file, items[1].file)
             await manager.close()
         for name in ("../../evil.mkv", "..\\..\\evil.mkv", "/etc/evil.mkv", "evil.exe"):
             assert downloads.safe_stem(name) == "evil"
@@ -310,12 +342,20 @@ def test_a_failed_render_says_why_and_retry_starts_a_new_one(box):
             await until(lambda: server.jobs)
             server.job.render(5000)
             await until(lambda: item.have == 5000)
+            server.lose_deletes = 1
             server.job.state, server.job.error = "failed", "the GPU is on fire"
             await until(lambda: item.state == "failed")
             assert item.status == "the GPU is on fire" and files(box.folder) == []
+            assert len(server.posts) == 1  # also with the answer to its DELETE lost
+            other = box.add(manager, server)
+            manager.retry(item)  # which is being downloaded already
+            assert item.state == "failed"
+            await manager.remove(other)
+            await until(lambda: not server.jobs and len(manager._items) == 1)
+            posts = len(server.posts)
             manager.retry(item)
-            await until(lambda: len(server.posts) == 2)
-            assert server.posts[0]["request_id"] != server.posts[1]["request_id"]
+            await until(lambda: len(server.posts) == posts + 1)
+            assert server.posts[0]["request_id"] != server.posts[-1]["request_id"]
             await manager.close()
     asyncio.run(scenario())
 
@@ -418,6 +458,60 @@ def test_the_servers_message_shows_in_every_state_and_stays_on_the_finished_one(
             await manager.close()
             [item] = box.manager().items
             assert "One subtitle track was left out" in item.status
+    asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+def test_an_answer_that_ends_in_the_middle_costs_nothing(box):
+    async def scenario():
+        async with DownloadsServer().running() as server:
+            manager = box.manager()
+            item = box.add(manager, server)
+            await until(lambda: server.jobs)
+            server.job.render(50_000)
+            await until(lambda: item.have == 50_000)
+            server.garble = 2
+            await until(lambda: not server.garble)
+            server.job.finish()
+            await until(lambda: item.state == "done")
+            assert [start for _, start, _ in server.ranges] == [0, 50_000, 0]
+            await manager.close()
+    asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+def test_a_server_may_send_less_than_it_was_asked_for(box):
+    async def scenario():
+        async with DownloadsServer().running() as server:
+            manager = box.manager()
+            server.at_most = 0  # 416: nothing there yet
+            item = box.add(manager, server)
+            await until(lambda: server.jobs)
+            content = server.job.content
+            server.job.render(100_000)
+            await until(lambda: len(server.ranges) > 2)
+            server.at_most = 60_000
+            server.job.finish()
+            await until(lambda: item.state == "done")
+            assert Path(item.file).read_bytes() == content
+            await manager.close()
+    asyncio.run(scenario())
+
+
+# Bugs caught: 0, False positives: 0
+def test_the_transfer_shows_as_soon_as_the_server_is_back(box):
+    async def scenario():
+        async with DownloadsServer().running() as server:
+            manager = box.manager()
+            item = box.add(manager, server)
+            await until(lambda: server.jobs)
+            server.answer = lambda: web.Response(status=503)
+            await until(lambda: item.live.note)
+            server.hold_after, server.answer = 1000, None
+            server.job.render(50_000)
+            await until(lambda: server.ranges)
+            assert item.status.startswith("Upscaling")
+            await manager.close()
     asyncio.run(scenario())
 
 
