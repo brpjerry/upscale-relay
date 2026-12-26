@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Iterable
 
 from aiohttp import WSCloseCode, WSMsgType, web, web_fileresponse
+from aiohttp.web_log import AccessLogger
 
 from relay_protocol import (
     CLOSE_SESSION_TAKEN_OVER,
@@ -54,6 +55,7 @@ from upscale_cli.manifest import (
 )
 
 from .display_mapping import DisplayMapper
+from .downloads import Downloads, default_downloads_dir
 from .mdns import MdnsAdvertiser
 from .pairing import CODE_LIFETIME_S, Pairing
 from .pipeline import AutoPreset
@@ -167,6 +169,15 @@ PAIRING_CHECK_S = 5.0
 SESSION_RESUME_GRACE_S = 120.0
 
 
+class _AccessLogger(AccessLogger):
+    """Without a download's polls: one every two seconds for hours, each with
+    the id that lets its holder fetch or delete the file."""
+
+    def log(self, request: web.BaseRequest, response: web.StreamResponse, time: float) -> None:
+        if not request.path.startswith("/downloads/"):
+            super().log(request, response, time)
+
+
 class RelayServer:
     def __init__(self, models_dir: str, port: int, ep: str = "auto",
                  stats_interval: float | None = None,
@@ -181,7 +192,8 @@ class RelayServer:
                  resume_grace_s: float = SESSION_RESUME_GRACE_S,
                  listen: Iterable[str] = (),
                  pairing: Pairing | None = None,
-                 reuse_held_frames: bool = False):
+                 reuse_held_frames: bool = False,
+                 downloads_dir: str | Path | None = None):
         self.port = port
         # The devices let in; None: every device that can reach the server.
         self.pairing = pairing
@@ -227,6 +239,12 @@ class RelayServer:
         if pairing is not None:
             self.app.router.add_post("/pair", self.handle_pair)
         self.app.router.add_get("/status", self.handle_status)
+        # Upscaled downloads (PROTOCOL §8). Without a folder for them they are
+        # not offered: start() deletes what an earlier run left in it.
+        self.downloads: Downloads | None = None
+        if self.library is not None and downloads_dir is not None:
+            self.downloads = Downloads(self, downloads_dir)
+            self.downloads.add_routes(self.app.router)
         if self.library is not None:
             self.app.router.add_get("/library", self.handle_library)
             self.app.router.add_get("/media/{path:.*}", self.handle_media_file)
@@ -303,6 +321,23 @@ class RelayServer:
             except Exception:
                 log.exception("event callback failed")
 
+    def note_download(self, path: str, client: str | None) -> None:
+        log.info("download requested: source=%s client=%s", path, client)
+        self._emit_event(f"Download requested: {path} ({client})")
+
+    def latch_teardown_error(self, owner: str, error: BaseException) -> None:
+        """A native owner may still be alive: open and render nothing more
+        until the process is restarted (``restart_required``)."""
+        self.native_teardown_error = {
+            "session_id": owner,
+            "error": repr(error),
+            "restart_required": True,
+        }
+        log.error(
+            "session %s native teardown did not complete; server restart required",
+            owner, exc_info=error,
+        )
+
     def _retire_session(self, session: Session, closing: asyncio.Future) -> bool:
         """Take a session out of /status now that its native close has returned.
 
@@ -316,15 +351,7 @@ class RelayServer:
             if closing.cancelled() else closing.exception()
         )
         if error is not None:
-            self.native_teardown_error = {
-                "session_id": session.id,
-                "error": repr(error),
-                "restart_required": True,
-            }
-            log.error(
-                "session %s native teardown did not complete; server restart required",
-                session.id, exc_info=error,
-            )
+            self.latch_teardown_error(session.id, error)
         for key in (session.uplink_token, session.downlink_token, session.id):
             self.sessions.pop(key, None)
         return error is None
@@ -512,6 +539,8 @@ class RelayServer:
                         # Media connections of a session opened for a resume
                         # can be replaced (PROTOCOL §1.3).
                         "media_reattach": self.resume_grace_s > 0,
+                        # The /downloads routes (PROTOCOL §8) are there.
+                        "downloads": self.downloads is not None and self.downloads.running,
                         "library_sort": (
                             list(LIBRARY_SORT_KEYS) if self.library is not None else []
                         ),
@@ -786,6 +815,10 @@ class RelayServer:
                 ([AUTO_MODEL_NAME] if self.auto else []) + list(self.models_info) + ["passthrough"]
             ),
             "sessions": [s.status() for s in unique.values()],
+            "downloads": (
+                self.downloads.status()
+                if self.downloads is not None and self.downloads.running else None
+            ),
         })
 
     async def handle_library(self, request: web.Request) -> web.Response:
@@ -862,7 +895,9 @@ class RelayServer:
                 # asyncio passes over an address that the computer does not have.
                 raise OSError(f"cannot listen at every one of {', '.join(self.listen)}")
             await self._media_server.start_serving()
-            self._runner = web.AppRunner(self.app)
+            if self.downloads is not None:
+                await self.downloads.start()
+            self._runner = web.AppRunner(self.app, access_log_class=_AccessLogger)
             await self._runner.setup()
             for address in self.listen or (None,):
                 await web.TCPSite(self._runner, host=address, port=self.port).start()
@@ -901,6 +936,8 @@ class RelayServer:
                 await self._mdns.stop()
             except Exception as error:
                 errors.append(error)
+        if self.downloads is not None:
+            await self.downloads.stop()
         held, self._held = list(self._held.values()), {}
         for task in held:
             task.cancel()
@@ -988,6 +1025,7 @@ async def main_async(args) -> None:
         display_mapper=display_mapper,
         listen=args.listen or (),
         pairing=Pairing() if args.require_pairing else None,
+        downloads_dir=args.downloads_dir or default_downloads_dir(),
     )
     try:
         await server.start()
@@ -1041,6 +1079,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--library", action="append", metavar="FOLDER",
         help="folder (local, UNC, or mounted share) to expose; repeat for multiple folders",
+    )
+    parser.add_argument(
+        "--downloads-dir", metavar="FOLDER",
+        help="where upscaled downloads wait until a client has fetched them; one can be "
+             "tens of gigabytes. Not kept: a start deletes what the last run left there "
+             "(default: %s)" % str(default_downloads_dir()).replace("%", "%%"),
     )
     parser.add_argument(
         "--resize-algorithm", choices=RESIZE_ALGORITHMS,

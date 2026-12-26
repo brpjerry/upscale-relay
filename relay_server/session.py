@@ -3,35 +3,35 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import concurrent.futures
+import itertools
 import json
 import logging
 import threading
 import time
 import uuid
 from enum import Enum
-from fractions import Fraction
 from typing import Any
 
 from relay_protocol import (
     DEFAULT_BUFFER_TARGET_MS, DIR_DOWNLINK, DIR_UPLINK, FLAG_EOS, NO_TS, MediaPacket, new_token,
     parse_buffer_target_ms,
 )
-from relay_media import AuxiliaryTrack, VideoTrack
-from upscale_cli.auto_config import AUTO_MODEL_NAME
+from relay_media import AuxiliaryTrack, VideoTrack, in_source_order
 from upscale_cli.encode import DEFAULT_LOSSLESS_HEVC_PROFILE
-from upscale_cli.fit import DEFAULT_RESIZE_ALGORITHM, RESIZE_ALGORITHMS
-from relay_media.hdr import DolbyVisionConfig, StaticHdr
+from upscale_cli.fit import DEFAULT_RESIZE_ALGORITHM
 
 from .display_mapping import DisplayMapper, DisplayTarget
 from .library import MediaLibrary
-from .pipeline import (
-    HIGH_BIT_DEPTH_MODES,
-    AutoPreset,
-    Pipeline,
-    PipelineConstructionError,
-    VideoConfig,
+from .pipeline import AutoPreset, Pipeline, PipelineConstructionError, VideoConfig
+from .render_settings import (
+    RenderSettings,
+    RequestError,
+    library_video_config,
+    preparing_message,
+    sample_aspect_ratio as parse_sample_aspect_ratio,
+    video_config,
+    video_extradata,
 )
 from .source_aspect import sample_aspect_ratio_from_parameter_sets
 from .source_color import uplink_color_and_depth
@@ -84,23 +84,6 @@ def _sanitize_chapters(raw: Any) -> list[dict]:
         })
     chapters.sort(key=lambda c: c["start_s"])
     return chapters
-
-
-# Pixel shapes outside this range are not real sources; treat them as absent.
-_SAMPLE_ASPECT_RATIO_RANGE = (Fraction(1, 10), Fraction(10))
-
-
-def _sample_aspect_ratio(video: dict) -> Fraction:
-    """open_session.video.sample_aspect_ratio, or 1 when absent or invalid."""
-    raw = video.get("sample_aspect_ratio")
-    if (
-        isinstance(raw, list) and len(raw) == 2
-        and all(type(part) is int and part > 0 for part in raw)
-    ):
-        sar = Fraction(raw[0], raw[1])
-        if _SAMPLE_ASPECT_RATIO_RANGE[0] <= sar <= _SAMPLE_ASPECT_RATIO_RANGE[1]:
-            return sar
-    return Fraction(1)
 
 
 # How much longer a stalled downlink waits when buffer reports stopped too:
@@ -508,18 +491,15 @@ class Session:
                 message="muxed auxiliary tracks require server_file", fatal=False,
             )
             return
-        high_bit_depth = msg.get("high_bit_depth")
-        if high_bit_depth is not None and high_bit_depth not in HIGH_BIT_DEPTH_MODES:
-            await self.send("error", code="bad_message", message="invalid high_bit_depth", fatal=False)
+        try:
+            settings = RenderSettings.from_wire(
+                msg, models=self.models, auto=self.auto,
+                default_resize_algorithm=self.default_resize_algorithm,
+                display_mapper=self.display_mapper,
+            )
+        except RequestError as err:
+            await self.send("error", code=err.code, message=str(err), fatal=False)
             return
-        display_target = None
-        if msg.get("display_target") is not None:
-            display_target = DisplayTarget.from_wire(msg["display_target"])
-            if display_target is None:
-                await self.send("error", code="bad_message", message="invalid display_target", fatal=False)
-                return
-            if self.display_mapper is None or high_bit_depth is None:
-                display_target = None  # §3.5's stream: nothing to map for
         # The client buffer the pipeline keeps topped off (PROTOCOL §5).
         buffer_target_ms = DEFAULT_BUFFER_TARGET_MS
         if msg.get("buffer_target_ms") is not None:
@@ -580,6 +560,8 @@ class Session:
                             self.aux_track = None
                         else:
                             self.aux_track_mode = "muxed"
+                cfg = await asyncio.to_thread(
+                    library_video_config, self.source_track, settings.display_target)
             except Exception as err:
                 if self.aux_track is not None:
                     await asyncio.to_thread(self.aux_track.close)
@@ -590,65 +572,12 @@ class Session:
                 await self.send("error", code="decode_error", message=str(err), fatal=False)
                 return
             self.source_path = relative
-            video = self.source_track.open_session_video_dict()
-            if display_target is not None and await asyncio.to_thread(
-                self.source_track.first_keyframe_hdr10plus,
-            ):
-                video["hdr10plus"] = True  # what an uplink reports (§3.6)
         else:
             video = msg.get("video")
             if not isinstance(video, dict):
                 await self.send("error", code="bad_message", message="missing video", fatal=False)
                 return
-        model_name = msg.get("model") or "passthrough"
-        auto = self.auto if model_name == AUTO_MODEL_NAME else None
-        if auto is None and model_name not in ("passthrough", *self.models):
-            await self.send("error", code="unknown_model", message=model_name, fatal=False)
-            return
-        display = msg.get("display") or {"w": video["width"], "h": video["height"]}
-        fit_mode = msg.get("fit_mode", "fit")
-        if fit_mode not in ("fit", "cover"):
-            await self.send("error", code="bad_message", message="invalid fit_mode", fatal=False)
-            return
-        resize_algorithm = msg.get("resize_algorithm", self.default_resize_algorithm)
-        if resize_algorithm not in RESIZE_ALGORITHMS:
-            await self.send(
-                "error", code="unknown_resize_algorithm",
-                message=str(resize_algorithm), fatal=False,
-            )
-            return
-        extradata = base64.b64decode(video["extradata_b64"]) if video.get("extradata_b64") else None
-        sample_aspect_ratio = _sample_aspect_ratio(video)
-        if source_kind == "uplink" and video.get("sample_aspect_ratio") is None:
-            # Clients that cannot see a bitstream-only aspect send none; read
-            # it from the parameter sets before the output size is announced.
-            derived = await asyncio.to_thread(
-                sample_aspect_ratio_from_parameter_sets,
-                video["codec"], extradata, video["width"], video["height"],
-            )
-            if derived is not None:
-                sample_aspect_ratio = _sample_aspect_ratio(
-                    {"sample_aspect_ratio": [derived.numerator, derived.denominator]},
-                )
-        if self.source_track is not None:
-            color_tags, bit_depth = self.source_track.color_tags, self.source_track.bit_depth
-        else:
-            color_tags, bit_depth = await asyncio.to_thread(uplink_color_and_depth, video, extradata)
-        cfg = VideoConfig(
-            codec=video["codec"],
-            extradata=extradata,
-            width=video["width"],
-            height=video["height"],
-            time_base=Fraction(*video["time_base"]),
-            avg_rate=Fraction(*video["avg_rate"]) if video.get("avg_rate") else None,
-            sample_aspect_ratio=sample_aspect_ratio,
-            color_tags=color_tags,
-            color_from_first_frame=self.source_track is None,
-            bit_depth=bit_depth or None,
-            hdr_static=StaticHdr.from_wire(video.get("hdr")),
-            dolby_vision=DolbyVisionConfig.from_wire(video.get("dolby_vision")),
-            hdr10plus=video.get("hdr10plus") is True,
-        )
+            cfg = await self._uplink_video_config(video)
         if self._closing.is_set():
             return  # closed while the source was probed
         # Pipeline construction can block for minutes when a model's TensorRT
@@ -657,32 +586,31 @@ class Session:
         build_done = asyncio.Event()
         keepalive = asyncio.create_task(self._progress_keepalive(
             "pipeline_init",
-            f"Preparing {model_name} — the first use of a model builds a "
-            "TensorRT engine and can take several minutes",
+            preparing_message(settings.model),
             build_done,
         ))
         try:
             self.pipeline = await asyncio.to_thread(
                 Pipeline,
                 cfg,
-                self.models.get(model_name),
-                msg.get("quality_tier", "lossless-hevc"),
-                (display["w"], display["h"]),
+                settings.model_path,
+                settings.quality_tier,
+                settings.display or (cfg.width, cfg.height),
                 self._emit_downlink,
                 self._pipeline_error,
                 self.ep,
-                fit_mode=fit_mode,
-                resize_algorithm=resize_algorithm,
+                fit_mode=settings.fit_mode,
+                resize_algorithm=settings.resize_algorithm,
                 lossless_hevc_profile=self.lossless_hevc_profile,
                 seek_discard_max_s=self.seek_discard_max_s,
                 reuse_held_frames=self.reuse_held_frames,
                 aux_source_path=(resolved_path if self.aux_track_mode == "muxed" else None),
                 embed_aux_attachments=self.aux_attachment_mode == "embedded",
-                high_bit_depth=high_bit_depth,
+                high_bit_depth=settings.high_bit_depth,
                 display_mapper=self.display_mapper,
-                display_target=display_target,
+                display_target=settings.display_target,
                 buffer_target_ms=buffer_target_ms,
-                auto=auto,
+                auto=settings.auto,
                 cancel=self._cancel_build,
             )
         except Exception as err:
@@ -763,6 +691,27 @@ class Session:
         self.opened = sent
 
     media_port: int = 0  # set by server at construction
+
+    @staticmethod
+    async def _uplink_video_config(video: dict) -> VideoConfig:
+        extradata = video_extradata(video)
+        sample_aspect_ratio = parse_sample_aspect_ratio(video)
+        if video.get("sample_aspect_ratio") is None:
+            # Clients that cannot see a bitstream-only aspect send none; read
+            # it from the parameter sets before the output size is announced.
+            derived = await asyncio.to_thread(
+                sample_aspect_ratio_from_parameter_sets,
+                video["codec"], extradata, video["width"], video["height"],
+            )
+            if derived is not None:
+                sample_aspect_ratio = parse_sample_aspect_ratio(
+                    {"sample_aspect_ratio": [derived.numerator, derived.denominator]},
+                )
+        color_tags, bit_depth = await asyncio.to_thread(uplink_color_and_depth, video, extradata)
+        return video_config(
+            video, sample_aspect_ratio=sample_aspect_ratio, color_tags=color_tags,
+            color_from_first_frame=True, bit_depth=bit_depth or None,
+        )
 
     async def handle_seek(self, msg: dict) -> None:
         async with self.seek_lock:
@@ -895,46 +844,28 @@ class Session:
 
         def merged_packets():
             """Merge independently seekable demuxers in source timestamp order."""
-            sentinel = object()
-            video = next(video_iterator, sentinel)
+            first_video = list(itertools.islice(video_iterator, 1))
             aux_target_s = target_s
             # The optional low-latency seek mode deliberately emits video from
             # a distant preceding keyframe. Match auxiliary tracks to that
             # effective start instead of leaving seconds of silent video.
             if (
-                video is not sentinel
+                first_video
                 and target_s is not None
                 and self.pipeline.seek_discard_max_s is not None
-                and video.pts != NO_TS
+                and first_video[0].pts != NO_TS
             ):
-                video_start_s = float(video.pts * self.source_track.time_base)
+                video_start_s = float(first_video[0].pts * self.source_track.time_base)
                 if target_s - video_start_s > self.pipeline.seek_discard_max_s:
                     aux_target_s = video_start_s
             aux_iterator = (
                 self.aux_track.packets(aux_target_s, generation=aux_generation)
                 if self.aux_track is not None else iter(())
             )
-            auxiliary = next(aux_iterator, sentinel)
-            while video is not sentinel or auxiliary is not sentinel:
-                if video is sentinel:
-                    yield "aux", auxiliary
-                    auxiliary = next(aux_iterator, sentinel)
-                    continue
-                if auxiliary is sentinel:
-                    yield "video", video
-                    video = next(video_iterator, sentinel)
-                    continue
-                video_stamp = video.dts if video.dts != NO_TS else video.pts
-                video_s = (
-                    float(video_stamp * self.source_track.time_base)
-                    if video_stamp != NO_TS else float("inf")
-                )
-                if video_s <= auxiliary.order_s:
-                    yield "video", video
-                    video = next(video_iterator, sentinel)
-                else:
-                    yield "aux", auxiliary
-                    auxiliary = next(aux_iterator, sentinel)
+            yield from in_source_order(
+                itertools.chain(first_video, video_iterator), aux_iterator,
+                self.source_track.time_base,
+            )
 
         iterator = merged_packets()
 

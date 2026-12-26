@@ -142,7 +142,8 @@ network access, and enough temporary disk space. It happens on the user's
 machine—not while CI builds or packages the release—and is reused until the
 pinned runtime stack changes. `--help` remains offline and does not trigger it.
 
-Add `--library <folder-or-UNC-path>` to browse and play server-hosted media.
+Add `--library <folder-or-UNC-path>` to browse and play server-hosted media, and
+to download it [upscaled](docs/SERVER_LIBRARY.md#upscaled-downloads).
 The final post-ONNX scale defaults to Lanczos; set a different server default
 with `--resize-algorithm area` (or choose a per-session override in a client).
 Clients offer six bandwidth-labeled NVENC HEVC choices, True Lossless HEVC,

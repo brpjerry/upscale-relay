@@ -131,7 +131,8 @@ def _serve(tmp_path, scenario, **server_kwargs):
 
     async def run():
         server = RelayServer(
-            str(tmp_path), free_port_pair(), library_root=library, **server_kwargs)
+            str(tmp_path), free_port_pair(), library_root=library,
+            downloads_dir=tmp_path / "downloads", **server_kwargs)
         await server.start()
         try:
             async with aiohttp.ClientSession(f"http://127.0.0.1:{server.port}") as http:
@@ -159,10 +160,15 @@ def test_an_unpaired_device_gets_nothing(tmp_path, pairing):
         for headers in ({}, _bearer("wrong"), {"Authorization": f"Basic {credential}"}):
             # Every route, so that one added later is checked as well.
             for route in server.app.router.routes():
-                path = route.resource.canonical.format(path="film.mkv", digest="0" * 64)
+                path = route.resource.canonical.format(
+                    path="film.mkv", digest="0" * 64, id="0" * 32)
                 if route.method == "GET" and path != "/control":
                     assert await _get(http, path, headers) == 401, path
             assert await _get(http, "/no-such-page", headers) == 401
+            async with http.post("/downloads", json={"path": "film.mkv"}, headers=headers) as answer:
+                assert answer.status == 401
+            async with http.delete("/downloads/" + "0" * 32, headers=headers) as answer:
+                assert answer.status == 401
             for message in ({"type": "hello", "protocol_version": 1},
                             {"type": "open_session", "source": {}},
                             {"type": "resume_session", "session_id": "x", "resume_token": "y"}):

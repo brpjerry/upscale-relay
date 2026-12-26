@@ -20,7 +20,7 @@ from relay_client_core import RelayClient, SessionConfig
 from relay_media import VideoTrack
 from relay_server.pipeline import Pipeline, VideoConfig
 from relay_server.server import RelayServer
-from relay_server.session import _sample_aspect_ratio
+from relay_server.render_settings import sample_aspect_ratio
 from upscale_cli.fit import cover_crop_box, fit_dimensions
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,7 +70,7 @@ def test_fit_and_cover_use_the_displayed_shape():
 ])
 def test_open_session_sample_aspect_ratio_is_optional_and_validated(raw, expected):
     video = {} if raw is None else {"sample_aspect_ratio": raw}
-    assert _sample_aspect_ratio(video) == expected
+    assert sample_aspect_ratio(video) == expected
 
 
 def test_source_description_carries_the_sample_aspect_ratio(anamorphic_source, tmp_path):

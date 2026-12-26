@@ -30,7 +30,7 @@ from typing import Callable, Mapping
 import av
 import numpy as np
 
-from relay_media import AuxiliaryPacketInfo
+from relay_media import AuxiliaryPacketInfo, matroska_template
 from relay_protocol import (
     DEFAULT_BUFFER_TARGET_MS,
     FLAG_DISCONTINUITY,
@@ -100,6 +100,12 @@ _INPUT_QUEUE_MAX_BYTES = 128 * 1024 * 1024
 # Part of the client-visible GET /status timing (docs/PROTOCOL.md 1.1).
 PIPELINE_CLOSE_TIMEOUT_S = 15.0
 MUX_MAX_INTERLEAVE_DELTA_US = 100_000
+# A file's muxer may wait longer for a sparse track, which keeps the tracks in
+# order. It holds the encoded video meanwhile: about 60 MB of a lossless one.
+FILE_MAX_INTERLEAVE_DELTA_US = 1_000_000
+# Keyframes about this far apart in a file, at most. A seek in it decodes from one,
+# where a relay seek starts a new stream at the exact frame.
+FILE_KEYFRAME_INTERVAL_S = 4
 HIGH_BIT_DEPTH_MODES = ("hdr", "all")
 # Dynamic HDR metadata waiting for its frame (decode thread) or its encoded
 # packet (finish thread). Entries leave within a reorder window; the bound
@@ -367,6 +373,58 @@ class _SinkBuffer:
         return out
 
 
+class GrowingFile:
+    """Write target for a muxer whose file others read while it is written.
+
+    Unbuffered: what ``size`` counts, another reader of the file can see. The
+    Matroska muxer appends, and goes back only to complete what it wrote
+    before the first cluster; ``rewritten_to`` is the end of the last such
+    write, measured. After a failed write the file is ``closed``, which makes
+    PyAV release the muxer without writing a trailer to it.
+    """
+
+    def __init__(self, path: Path):
+        self._file = open(
+            path, "xb", buffering=0,
+            opener=lambda name, flags: os.open(name, flags, 0o600),
+        )
+        self._position = 0
+        self.size = 0
+        self.rewritten_to = 0
+        self.error: OSError | None = None
+
+    @property
+    def closed(self) -> bool:
+        return self._file.closed
+
+    def write(self, data: bytes) -> int:
+        rest = memoryview(data)
+        if self._position < self.size:
+            self.rewritten_to = max(
+                self.rewritten_to, min(self._position + len(rest), self.size))
+        try:
+            while rest:
+                written = self._file.write(rest)
+                self._position += written
+                rest = rest[written:]
+        except OSError as error:
+            self.error = error
+            self.close()
+            raise
+        self.size = max(self.size, self._position)
+        return len(data)
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        self._position = self._file.seek(offset, whence)
+        return self._position
+
+    def tell(self) -> int:
+        return self._position
+
+    def close(self) -> None:
+        self._file.close()
+
+
 @dataclass
 class VideoConfig:
     codec: str
@@ -448,7 +506,15 @@ class PipelineStats:
 
 
 class Pipeline:
-    """One per session. Feed via in_q; results arrive via emit callback."""
+    """One per session. Feed via in_q; results arrive via emit callback.
+
+    With an ``output`` file (downloads.py) it makes one finished, seekable
+    Matroska file of the whole source instead, tracks, attachments and
+    chapters of ``aux_source_path`` included, and emits only the EOS, once the
+    file is complete. There are no seeks then.
+    """
+
+    _output: GrowingFile | None = None
 
     def __init__(
         self,
@@ -472,6 +538,7 @@ class Pipeline:
         auto: AutoPreset | None = None,
         reuse_held_frames: bool = False,
         cancel: threading.Event | None = None,
+        output: GrowingFile | None = None,
     ):
         """``cancel`` abandons a construction that waits for its inference
         worker to start (a first TensorRT engine build takes minutes): the
@@ -730,6 +797,7 @@ class Pipeline:
                 av.open(aux_source_path) if aux_source_path is not None else None
             )
             self._embed_aux_attachments = embed_aux_attachments
+            self._output = output
             self._aux_streams: dict[int, av.stream.Stream] = {}
             self._sink_buf = _SinkBuffer()
             self._open_mux()
@@ -907,6 +975,8 @@ class Pipeline:
             on_error=self._mapper_failed,
             on_lost=self._mapper_lost,
         )
+        if self._output is not None:
+            return proc  # a file has one epoch
         try:
             self._spare_mapper = self._spawn_mapper(mapping)
         except MapperError as error:  # this epoch maps; the next spawns its own
@@ -970,12 +1040,12 @@ class Pipeline:
         ctx.width = self.video.width
         ctx.height = self.video.height
 
-    def _safe_put(self, q: queue.Queue, item) -> bool:
+    def _safe_put(self, q: queue.Queue, item, stop: threading.Event | None = None) -> bool:
         """Bounded-queue put that never deadlocks a closing pipeline: wakes
         every 200 ms to re-check _closed. A put blocked forever on a dead
         consumer left zombie threads (and their codec state) alive across
         sessions."""
-        while not self._closed.is_set():
+        while not (self._closed.is_set() or (stop is not None and stop.is_set())):
             try:
                 q.put(item, timeout=0.2)
                 return True
@@ -995,21 +1065,32 @@ class Pipeline:
         options = dict(self._enc_options)
         # Frequent keyframes keep post-seek startup fast on the client.
         options.setdefault("g", "48")
-        self._mux = av.open(
-            self._sink_buf, mode="w", format="matroska",
-            container_options={
-                "cluster_time_limit": "100",
-                # libavformat otherwise waits seconds for sparse subtitle
-                # streams before releasing the first playable Cluster.
-                "max_interleave_delta": str(MUX_MAX_INTERLEAVE_DELTA_US),
-            },
-        )
+        if self._output is not None:
+            self._open_file_mux(options)
+        else:
+            self._mux = av.open(
+                self._sink_buf, mode="w", format="matroska",
+                container_options={
+                    "cluster_time_limit": "100",
+                    # libavformat otherwise waits seconds for sparse subtitle
+                    # streams before releasing the first playable Cluster.
+                    "max_interleave_delta": str(MUX_MAX_INTERLEAVE_DELTA_US),
+                },
+            )
         self._enc_stream = add_video_encoder_stream(
             self._mux, self._enc_codec,
             width=self.out_w, height=self.out_h, pix_fmt=self._enc_pix_fmt,
             time_base=self.video.time_base, rate=self.video.avg_rate, options=options,
             color=self._source_color,
         )
+        if self._output is not None:
+            source = self._aux_template_container.streams.video[0]
+            self._enc_stream.metadata.update({
+                # Not the statistics mkvmerge writes: they describe the source.
+                key: value for key, value in source.metadata.items()
+                if key.lower() in ("language", "title")
+            })
+            self._enc_stream.disposition = source.disposition
         # Tags must be on the encoder before it opens (first encode or mux).
         self._enc_tagged = self._source_color is not None
         self._aux_streams = {}
@@ -1017,7 +1098,10 @@ class Pipeline:
             for template in self._aux_template_container.streams:
                 if template.type not in ("audio", "subtitle"):
                     continue
-                stream = self._mux.add_stream_from_template(template)
+                codec = template if self._output is None else matroska_template(template)
+                if codec is None:
+                    continue  # its packets are not in the feed either
+                stream = self._mux.add_stream_from_template(codec)
                 stream.metadata.update({
                     key: value for key, value in template.metadata.items()
                     if key.upper() != "DURATION"
@@ -1031,19 +1115,49 @@ class Pipeline:
                     mimetype = attachment.mimetype or metadata.get("mimetype") or "application/octet-stream"
                     self._mux.add_attachment(name, mimetype, attachment.data)
 
+    def _open_file_mux(self, options: dict[str, str]) -> None:
+        """The container of an ``output`` file, with what only a finished file
+        has. ``options`` are the encoder's."""
+        source = self._aux_template_container
+        rate = self.video.avg_rate
+        if rate:
+            options["g"] = str(min(
+                int(options["g"]), max(1, round(rate * FILE_KEYFRAME_INTERVAL_S))))
+        container_options = {"max_interleave_delta": str(FILE_MAX_INTERLEAVE_DELTA_US)}
+        chapters = source.chapters()
+        if source.start_time and source.start_time > 0:
+            # A transport stream starts anywhere; a player counts a file's
+            # duration from zero. The muxer moves the packets, not the chapters.
+            start_s = source.start_time / av.time_base
+            container_options["output_ts_offset"] = f"{-start_s:.6f}"
+            for chapter in chapters:
+                moved = round(start_s / float(chapter["time_base"]))
+                for edge in ("start", "end"):
+                    chapter[edge] = max(0, chapter[edge] - moved)
+        self._mux = av.open(
+            self._output, mode="w", format="matroska",
+            container_options=container_options, buffer_size=1024 * 1024,
+        )
+        if title := source.metadata.get("title"):
+            self._mux.metadata["title"] = title
+        self._mux.set_chapters(chapters)
+
     # -- public API (called from asyncio thread) ------------------------------
 
-    def feed(self, pkt: MediaPacket) -> None:
+    def feed(self, pkt: MediaPacket, stop: threading.Event | None = None) -> None:
         """Blocking put -- caller runs it in an executor for natural backpressure.
 
         Returns without queueing once the pipeline is closed: nothing drains
-        the input queue after that.
+        the input queue after that. ``stop`` ends the wait too, for a caller
+        that is to close the pipeline itself.
         """
-        self._safe_put(self.in_q, pkt)
+        self._safe_put(self.in_q, pkt, stop)
 
-    def feed_aux(self, info: AuxiliaryPacketInfo, epoch: int) -> None:
+    def feed_aux(
+        self, info: AuxiliaryPacketInfo, epoch: int, stop: threading.Event | None = None,
+    ) -> None:
         """Queue one original audio/subtitle packet for stream-copy muxing."""
-        self._safe_put(self.in_q, _AuxPacket(epoch=epoch, info=info))
+        self._safe_put(self.in_q, _AuxPacket(epoch=epoch, info=info), stop)
 
     def set_buffer_target(self, buffer_target_ms: int) -> None:
         """The client buffer to keep topped off from now on. One attribute
@@ -1333,6 +1447,10 @@ class Pipeline:
                     # Close native mux/template state here, never from the
                     # asyncio thread racing a still-running worker.
                     if self._mux is not None:
+                        if self._output is not None:
+                            # Unfinished, so it gets no trailer: writing one
+                            # to a full disk would fail the native close.
+                            self._output.close()
                         try:
                             self._mux.close()
                         except Exception as err:
@@ -1777,7 +1895,8 @@ class Pipeline:
                 self._mux = None
                 self._flush_chunk(item.epoch, NO_TS, keyframe=False)
                 self.emit(MediaPacket(payload=b"", flags=FLAG_EOS, epoch=item.epoch))
-                self._open_mux()  # ready in case another epoch follows
+                if self._output is None:
+                    self._open_mux()  # ready in case another epoch follows
                 continue
             if item.epoch < self._epoch:
                 if isinstance(item, _Frame):

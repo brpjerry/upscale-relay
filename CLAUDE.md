@@ -19,7 +19,10 @@ Keep `AGENTS.md` and `CLAUDE.md` identical apart from the heading.
   `pipeline.py`. TensorRT inference runs in a **separate worker process**
   (`upscale_cli/infer_worker.py`) — do not move it in-process (heap corruption,
   see Hard rules). Display mapping (`display_mapping.py`, PROTOCOL §3.6) runs
-  FFmpeg's `libplacebo` on Vulkan in a per-epoch subprocess. Tray GUI in
+  FFmpeg's `libplacebo` on Vulkan in a per-epoch subprocess. Upscaled downloads
+  (`downloads.py`, PROTOCOL §8) run the same `Pipeline` without a session, into a
+  `GrowingFile` that clients fetch over HTTP while it grows; `render_settings.py`
+  holds the checks that both share. Tray GUI in
   `tray.py`, `gui_settings.py`, `autostart.py`, `logo.py` (`relay-server-gui`;
   regenerate `packaging/icon.ico` and `packaging/arch/upscale-relay.svg` via
   `packaging/make_icon.py` after icon edits).
@@ -97,7 +100,8 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
 - **Server CLI flags:** `--models-dir`, `--port`, `--listen` (repeatable; both
   ports), `--ep`, `--library` (repeatable), `--resize-algorithm`, `--lossless-hevc-profile`,
   `--seek-discard-max-s S` (keyframe-accurate escape hatch),
-  `--reuse-held-frames` (off by default, `held_frames.py`), `--ffmpeg PATH`
+  `--reuse-held-frames` (off by default, `held_frames.py`), `--downloads-dir`
+  (a start deletes the server's own files in it), `--ffmpeg PATH`
   (default `$RELAY_FFMPEG`, else `ffmpeg` on PATH; probes Vulkan `libplacebo`
   at startup before advertising `capabilities.display_mapping`),
   `--no-display-mapping`, `--no-mdns`, `--install-nvidia-runtime` (Linux),
@@ -331,6 +335,13 @@ defaults on and logs 2-second `relay.stats` samples plus a final session sample.
   cannot add up. A repeat re-encodes the finished encoder frame (`_last_out`),
   not the leased `shm_out` slot, which is long back in the ring. Both ends reset
   on `_FlushCmd`.
+- **Downloads:** one worker thread owns a render's native objects from open to
+  close; the event loop only sets `Job.stop`. An unfinished `GrowingFile` closes
+  before its mux, or the trailer fails on a full disk and latches
+  `restart_required`. Clients rely on `head_size`: the muxer may rewrite only what
+  it wrote before the first cluster. `RelayServer(downloads_dir=None)`, the
+  default, turns the feature off; never give a test the real cache folder, which
+  a start clears. Never log a whole job id: it is all one needs to fetch the file.
 - **Resolution guards:** Single models and `.multi.json` stages enforce
   manifest `max_height` (with 16:9-derived `max_width`; default `2159` for >1x,
   uncapped for 1x). When all stages skip, the server runs passthrough with no
