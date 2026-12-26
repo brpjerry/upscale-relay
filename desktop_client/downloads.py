@@ -139,7 +139,6 @@ class _Live:
     call: "_Call | None" = None  # the transfer in hand
     rate: float = 0.0  # bytes per second of the last transfer long enough to tell
     finishing: bool = False  # the transfer in hand is of the beginning, again
-    unanswered: bool = False  # a POST may have started a job nobody told us of
     head: int = 0  # bytes of that before the transfer in hand
     head_size: int = 0
     missing: bool = False  # finished, but its file is not there
@@ -273,7 +272,6 @@ class _Call:
         self._credential = credential
         self._socket: socket.socket | None = None
         self._cancelled = False
-        self.sent = False  # the server may have acted on it
         self._started = 0.0
         self.received = 0
 
@@ -308,7 +306,6 @@ class _Call:
             self._socket.settimeout(READ_TIMEOUT_S)
             if self._cancelled:
                 raise _Unreachable("cancelled")
-            self.sent = True
             connection.request(method, path, data, headers)
             return connection.getresponse()
         except BaseException:
@@ -467,9 +464,9 @@ class DownloadManager:
         is still being downloaded is not downloaded twice."""
         item = Download(uuid.uuid4().hex, host, port, server_id, path, settings, folder, time.time(),
                         request_id=uuid.uuid4().hex)
-        other = self._active_copy(item)
-        if other is not None:
-            return other, False
+        for other in self.items:
+            if other.state == "active" and other.history_key == item.history_key:
+                return other, False
         self._items[item.id] = item
         self._save()
         self._record("download_added", path=path)
@@ -477,24 +474,16 @@ class DownloadManager:
         self._changed()
         return item, True
 
-    def _active_copy(self, item: Download) -> Download | None:
-        return next((other for other in self.items
-                     if other.state == "active" and other.history_key == item.history_key), None)
-
-    def retry(self, item: Download) -> bool:
-        """A job the server still has goes on (the disk was full here). False
-        if the same video is being downloaded already."""
+    def retry(self, item: Download) -> None:
+        """A job the server still has goes on (the disk was full here)."""
         if item.state != "failed":
-            return True
-        if self._active_copy(item) is not None:
-            return False
+            return
         item.state, item.error, item.posts, item.live = "active", "", 0, _Live()
         if not item.job_id:
             item.request_id = uuid.uuid4().hex
         self._save()
         self._spawn(item)
         self._changed()
-        return True
 
     async def remove(self, item: Download) -> None:
         """Cancel it, or delete it with its file. Raises OSError, and keeps
@@ -503,8 +492,6 @@ class DownloadManager:
             await self._in_thread(lambda: Path(item.file).unlink(missing_ok=True))
         if self.get(item.id) is not item:
             return
-        if item.state == "done":
-            item.file = ""  # what gets this name from now on is another file
         item.state, item.ended = "removing", item.ended or time.time()
         self._save()
         self._record("download_removed", path=item.path)
@@ -679,10 +666,7 @@ class DownloadManager:
             return 0.0  # cancelled meanwhile
         item.live.job, item.live.note = job, ""
         if job.get("state") == "failed":
-            try:
-                await self._delete_job(item)
-            except (_Unreachable, _Refused) as error:  # it has no file to free
-                log.debug("a failed job stays on the server: %s", error)
+            await self._delete_job(item)
             await self._forget_job(item)
             raise _Failed(_text(job.get("error")) or "The server could not upscale this video.")
         await self._fetch_new(item, _count(job.get("available")) or 0)
@@ -697,14 +681,8 @@ class DownloadManager:
         return POLL_S if item.state == "active" else 0.0
 
     async def _post(self, item: Download) -> dict:
-        call = _Call(item.host, item.port, self._credential)
-        body = {**item.settings, "path": item.path, "request_id": item.request_id}
-        try:
-            status, job = await self._in_thread(lambda: call.json("POST", "/downloads", body))
-        except _Unreachable:
-            item.live.unanswered |= call.sent
-            raise
-        item.live.unanswered = False
+        status, job = await self._json(item, "POST", "/downloads", {
+            **item.settings, "path": item.path, "request_id": item.request_id})
         if status not in (200, 201):
             raise _Refused(status, job)
         job_id = job.get("id")
@@ -800,43 +778,21 @@ class DownloadManager:
 
     async def _release(self, item: Download) -> None:
         """Tell the server that its file is not needed any more."""
-        wanted = time.time() - item.ended < SERVER_KEEPS_S
-        if not item.job_id and item.live.unanswered and wanted:
-            await self._post(item)  # the same request again: it names the job to delete
         if item.job_id:
             if item.state == "removing":
-                await self._delete_files(item)
-                if item.state != "removing":
-                    return
-            if wanted:
+                await self._delete_part(item)
+            if time.time() - item.ended < SERVER_KEEPS_S:
                 await self._delete_job(item)
             item.job_id = ""
         self._drop_removed(item)
         self._save()
 
-    async def _delete_files(self, item: Download) -> None:
-        """What a cancelled download left: its partial file, or the finished
-        one if it was cancelled during the rename. If that cannot be deleted,
-        the download stays in the list and says so."""
-        part, file = item.part, Path(item.file) if item.file else None
-
-        def work():
-            if _length(part) is None and file is not None:
-                if _length(file) == item.size:
-                    file.unlink(missing_ok=True)
-            else:
-                part.unlink(missing_ok=True)
-
+    async def _delete_part(self, item: Download) -> None:
+        part = item.part
         try:
-            await self._in_thread(work)
+            await self._in_thread(lambda: part.unlink(missing_ok=True))
         except OSError as error:
-            item.state = "failed"
-            item.error = f"Could not delete {part.name}: {error.strerror or type(error).__name__}."
-            self._save()
-            return
-        if item.file:
-            item.file = ""  # once only: the server may take long to be told
-            self._save()
+            log.warning("could not delete a partial file: %s", error)
 
     async def _delete_job(self, item: Download) -> None:
         status, answer = await self._json(item, "DELETE", f"/downloads/{item.job_id}")
@@ -845,8 +801,7 @@ class DownloadManager:
 
     async def _forget_job(self, item: Download) -> None:
         """Without its job a partial file is of no use."""
-        part = item.part
-        await self._in_thread(lambda: _on_disk(part.parent, lambda: part.unlink(missing_ok=True)))
+        await self._delete_part(item)
         item.job_id = item.file = ""
         item.request_id = uuid.uuid4().hex
         item.live.base, item.live.head, item.live.job = 0, 0, {}

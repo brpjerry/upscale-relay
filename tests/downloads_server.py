@@ -46,11 +46,11 @@ class DownloadsServer:
         self.authorization: list[str | None] = []
         self.requests = 0
         self.lose_answers = 0  # to this many POSTs
+        self.check_s = 0.0  # what a POST takes to look at the video
         self.answer = None  # instead of doing anything
         self.cut_after = None  # bytes of the next transfer, before the connection goes
         self.hold_after = None  # bytes of the next transfer, which then stands still
         self.at_most = None  # bytes in one answer, which is then a shorter range
-        self.lose_deletes = 0  # answers to DELETE
         self.garble = 0  # answers about a job that end in the middle
         self.host, self.port = "127.0.0.1", 0
 
@@ -70,11 +70,13 @@ class DownloadsServer:
         if request.method == "POST":
             body = await request.json()
             self.posts.append(body)
+            number = len(self.posts)
+            await asyncio.sleep(self.check_s)
             job = next((job for job in self.jobs.values()
                         if job.body["request_id"] == body["request_id"]), None)
             status = 200
             if job is None:
-                status, number = 201, len(self.posts)
+                status = 201
                 seed = hashlib.sha256(f"{number} {body['path']}".encode()).digest()
                 job = Job(f"{number:032x}", body, seed * 10_000, head=100)
                 self.jobs[job.id] = job
@@ -86,9 +88,6 @@ class DownloadsServer:
         if request.method == "DELETE":
             self.deleted.append(id_)
             self.jobs.pop(id_, None)
-            if self.lose_deletes:
-                self.lose_deletes -= 1
-                request.transport.close()
             return web.Response(status=204)
         job = self.jobs.get(id_)
         if job is None:

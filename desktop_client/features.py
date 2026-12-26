@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict
-import os
 from pathlib import Path, PurePosixPath
 import time
 
@@ -505,8 +504,6 @@ class DesktopFeatures:
         self.downloads = DownloadManager(
             self.settings._qs, lambda host, port: self.credentials.get(host, port),
             self._show_downloads, self.client_log.record)
-        if self.client is not None:
-            self.downloads.server_seen(self.client.host, self.client.port, self._server_caps.get("server_id"))
         self.downloads_panel.show_message("")
         self._show_downloads()
         if getattr(self, "_services_started", False):
@@ -541,8 +538,8 @@ class DesktopFeatures:
 
     def _retry_download(self, id_):
         item = self.downloads.get(id_) if self.downloads else None
-        if item is not None and not self.downloads.retry(item):
-            self.statusBar().showMessage(f"Already downloading {item.name}", 5000)
+        if item is not None:
+            self.downloads.retry(item)
 
     def _mark_download(self, id_, watched):
         item = self.downloads.get(id_) if self.downloads else None
@@ -572,12 +569,19 @@ class DesktopFeatures:
         item = self.downloads.get(id_) if self.downloads else None
         if item is None:
             return
+        waits = []
         if self._playing_download is item:
-            await self._run_transition(self._stop_session)  # Windows keeps an open file
-        try:
-            await self.downloads.remove(item)
-        except OSError as err:
-            self._error("Could not delete the video", str(err))
+            await self._run_transition(self._stop_session)
+            waits = [0.1, 0.3, 1.0]  # Windows keeps the file until mpv has closed it
+        while True:
+            try:
+                await self.downloads.remove(item)
+                return
+            except OSError as err:
+                if not waits:
+                    self._error("Could not delete the video", str(err))
+                    return
+            await asyncio.sleep(waits.pop(0))
 
     @asyncSlot()
     async def on_downloads_shown(self):
@@ -593,12 +597,11 @@ class DesktopFeatures:
         except OSError as err:
             self._error("Could not open the folder", str(err))
             return
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
-            self._error("Could not open the folder", str(folder))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def _set_downloads_dir(self, text):
         """For new downloads; one under way stays where it began."""
-        folder = Path(os.path.expanduser(text.strip())) if text.strip() else None
+        folder = Path(text.strip()).expanduser() if text.strip() else None
         if folder is not None and not folder.is_absolute():
             self.statusBar().showMessage(f"not a full path: {text}", 5000)
         elif str(folder or "") != self.settings.downloads_dir:

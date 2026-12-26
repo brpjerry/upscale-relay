@@ -1176,8 +1176,8 @@ class MainWindow(DesktopFeatures, QMainWindow):
     def _on_status_message(self, message: str) -> None:
         if not message:
             message = (
-                "Not connected" if self.client is None
-                else "" if self._session_source is not None
+                "" if self._session_source is not None
+                else "Not connected" if self.client is None
                 else "Choose a video from the file browser."
             )
         self.subheading.setText(message)
@@ -2624,7 +2624,13 @@ class MainWindow(DesktopFeatures, QMainWindow):
         # Ask now rather than at the next open, so the connection shown is one
         # that can be used. Only here: cleanup after a cancelled or failed
         # transition, a disconnect and closing the window must not wait.
-        if self._unreleased_session is None or self.client is None or self._closing:
+        if self.client is None or self._closing:
+            return
+        if self._unreleased_session is None:
+            if not getattr(self.client, "connected", True):
+                # Lost while a download played; what followed may have
+                # cancelled the reconnect.
+                await self._replace_lost_client(self.client)
             return
         if await self._confirm_previous_release() and not getattr(self.client, "connected", True):
             # A control connection lost during a transition is not replaced

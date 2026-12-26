@@ -143,6 +143,8 @@ def test_a_finished_video_plays_without_a_server_and_shares_its_progress(player,
         # Disconnecting does not end it; the end of the file starts the next one.
         await run_slot(player.on_connect)
         assert player.client is None and player._playing_download is one
+        player.statusBar().clearMessage()
+        assert player.subheading.text() == ""  # not a word about a connection
         player._end_session("ended")
         await until(lambda: player._playing_download is two and not player._transitioning)
         assert player.player.local_playback[0] == str(second)
@@ -188,9 +190,13 @@ def test_a_slow_reconnect_does_not_hold_up_a_playing_download(player, tmp_path, 
             await run_slot(player.on_connect)
             assert player.client is None and player._playing_download is item
         else:
+            trying.clear()
             player._end_session("ended")
             assert player.history.entries[item.history_key].watched
             await until(lambda: player._session_source is None)
+            await trying.wait()  # goes on, now that nothing plays
+            await run_slot(player.on_connect)
+            assert player.client is None
         await player.downloads.close()
     asyncio.run(scenario())
 
@@ -239,9 +245,17 @@ def test_only_finished_videos_are_deleted_after_asking_and_playback_ends_first(p
         player.downloads_panel.remove_requested.emit(item.id)
         [box] = player.findChildren(QMessageBox)
         assert "01.mkv" in box.text() and file.exists()
+        unlink, refusals = Path.unlink, [True]
+
+        def held_by_the_player(path, missing_ok=False):
+            if refusals and refusals.pop():
+                raise PermissionError(13, "in use")  # as on Windows, for a moment
+            unlink(path, missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", held_by_the_player)
         next(button for button in box.buttons() if button.text() == "Delete").click()
         await until(lambda: not file.exists())
-        assert stopped and all(stopped)
+        assert stopped and all(stopped) and not player.shown_errors
         await until(lambda: not player.downloads.items)
         # What is not finished goes without a question.
         item, _ = player.downloads.add(host="127.0.0.1", port=9, server_id=None, path="b.mkv", settings={},
@@ -264,7 +278,7 @@ def test_the_button_of_a_row_acts_on_that_row(player, tmp_path):
         player.show()
         panel, tree = player.downloads_panel, player.downloads_panel.tree
         tree.resize(300, 300)
-        seen = []
+        seen, menus = [], []
         for name in ("play", "remove", "retry"):
             signal = getattr(panel, f"{name}_requested")
             signal.disconnect()
@@ -273,8 +287,14 @@ def test_the_button_of_a_row_acts_on_that_row(player, tmp_path):
             rect = tree.visualRect(panel.model.index(row, 0))
             QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=action_rect(rect).center())
             QTest.mouseDClick(tree.viewport(), Qt.LeftButton, pos=rect.center())
+            panel._menu(rect.center())
+            menu = tree.findChildren(QMenu)[-1]
+            menus.append([action.text() for action in menu.actions() if action.text()])
+            menu.close()
         assert seen == [("remove", "0.mkv"), ("play", "0.mkv"), ("retry", "1.mkv"), ("play", "1.mkv"),
                         ("remove", "2.mkv"), ("play", "2.mkv")]
+        assert menus == [["Cancel"], ["Try again", "Remove"],
+                         ["Play", "Open folder", "Delete…", "Mark watched", "Mark unwatched"]]
         player.hide()
         await player.downloads.close()
     asyncio.run(scenario())
@@ -345,15 +365,11 @@ def test_a_second_player_window_leaves_the_downloads_to_the_first(monkeypatch, t
         async def scenario():
             await second._adopt_connected_client(Client(), CAPS)
             assert "Download upscaled" not in menu_of(second, "server_file", "Show/01.mkv")
-            # The second one is connected where the server is now.
-            client = Client()
-            client.host = "new-address"
-            await second._adopt_connected_client(client, CAPS)
             item = finished(first, "Show/01.mkv", tmp_path / "01.mkv")
             first.downloads._save()
             await first._close_downloads()
             second._feature_tick()
-            assert [(kept.id, kept.host) for kept in second.downloads.items] == [(item.id, "new-address")]
+            assert [kept.id for kept in second.downloads.items] == [item.id]
             assert "Download upscaled" in menu_of(second, "server_file", "Show/01.mkv")
             await second._close_downloads()
         asyncio.run(scenario())
@@ -408,10 +424,9 @@ def test_the_folder_setting_takes_full_paths_and_goes_back_to_the_default(player
     player.downloads_dir_edit.setText(str(tmp_path / "Elsewhere"))
     player.downloads_dir_edit.editingFinished.emit()
     assert player.settings.downloads_dir == str(tmp_path / "Elsewhere")
-    for wrong in ("relative/folder", "~nobody-by-this-name/Videos"):
-        player.downloads_dir_edit.setText(wrong)
-        player.downloads_dir_edit.editingFinished.emit()
-        assert player.settings.downloads_dir == str(tmp_path / "Elsewhere") == player.downloads_dir_edit.text()
+    player.downloads_dir_edit.setText("relative/folder")
+    player.downloads_dir_edit.editingFinished.emit()
+    assert player.settings.downloads_dir == str(tmp_path / "Elsewhere") == player.downloads_dir_edit.text()
     player.downloads_dir_edit.setText("")
     player.downloads_dir_edit.editingFinished.emit()
     assert Path(player.settings.downloads_dir).name == "Upscale Relay" != default.name

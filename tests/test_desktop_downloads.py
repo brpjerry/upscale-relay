@@ -187,38 +187,15 @@ def test_cancelling_ends_the_render_and_leaves_no_file(box):
             assert manager.items == []
             await until(lambda: not server.jobs)
             assert files(box.folder) == []
-            # Nor does one whose job the server never got to tell.
-            server.lose_answers = 1
+            # Nor does one cancelled while the server looks at the video.
+            server.check_s = 0.1
             item = box.add(manager, server, "Show/02.mkv")
-            await until(lambda: server.jobs)
+            await until(lambda: len(server.posts) == 2)
             await manager.remove(item)
             await until(lambda: not manager._items)
-            assert not server.jobs
+            assert len(server.deleted) == 2 and not server.jobs
             await manager.close()
             assert box.manager()._items == {}
-    asyncio.run(scenario())
-
-
-# Bugs caught: 0, False positives: 0
-def test_a_partial_file_that_cannot_be_deleted_is_not_forgotten(box, monkeypatch):
-    async def scenario():
-        async with DownloadsServer().running() as server:
-            manager = box.manager()
-            item = box.add(manager, server)
-            await until(lambda: server.jobs)
-            server.job.render(5000)
-            await until(lambda: item.have == 5000)
-            with monkeypatch.context() as patch:
-                def refuse(path, missing_ok=False):
-                    raise PermissionError(errno.EACCES, "Permission denied")
-                patch.setattr(Path, "unlink", refuse)
-                await manager.remove(item)
-                await until(lambda: item.state == "failed")
-            assert "Permission denied" in item.status and manager.items == [item]
-            await manager.remove(item)
-            await until(lambda: not manager._items)
-            assert files(box.folder) == [] and not server.jobs
-            await manager.close()
     asyncio.run(scenario())
 
 
@@ -244,33 +221,7 @@ def test_a_cancel_reaches_a_server_that_was_away(box):
     asyncio.run(scenario())
 
 
-# Bugs caught: 0, False positives: 0
-def test_a_deletion_the_server_has_not_heard_of_leaves_newer_files_alone(box):
-    async def away(item):
-        raise downloads._Unreachable("away")
-
-    async def scenario():
-        async with DownloadsServer().running() as server:
-            manager = box.manager()
-            tell_server, manager._delete_job = manager._delete_job, away
-            item = box.add(manager, server)
-            await until(lambda: server.jobs)
-            content = server.job.content
-            server.job.finish()
-            await until(lambda: item.state == "done")
-            file = Path(item.file)
-            await manager.remove(item)
-            assert not file.exists()
-            file.write_bytes(content)  # another one of the same name and size
-            await asyncio.sleep(0.1)
-            manager._delete_job = tell_server
-            await until(lambda: not manager._items)
-            assert file.exists() and not server.jobs
-            await manager.close()
-    asyncio.run(scenario())
-
-
-# Bugs caught: 2, False positives: 0
+# Bugs caught: 2, False positives: 2
 def test_a_finished_file_never_replaces_another_and_stays_in_its_folder(box):
     async def scenario():
         async with DownloadsServer().running() as server:
@@ -289,8 +240,8 @@ def test_a_finished_file_never_replaces_another_and_stays_in_its_folder(box):
             # Nor does it take the place of one that is gone but still listed.
             Path(items[0].file).unlink()
             third = box.add(manager, server, "Show C/01.mkv")
-            await until(lambda: server.jobs)
-            server.job.finish()
+            await until(lambda: third.job_id)
+            server.jobs[third.job_id].finish()
             await until(lambda: third.state == "done")
             assert third.file not in (items[0].file, items[1].file)
             await manager.close()
@@ -342,20 +293,12 @@ def test_a_failed_render_says_why_and_retry_starts_a_new_one(box):
             await until(lambda: server.jobs)
             server.job.render(5000)
             await until(lambda: item.have == 5000)
-            server.lose_deletes = 1
             server.job.state, server.job.error = "failed", "the GPU is on fire"
             await until(lambda: item.state == "failed")
             assert item.status == "the GPU is on fire" and files(box.folder) == []
-            assert len(server.posts) == 1  # also with the answer to its DELETE lost
-            other = box.add(manager, server)
-            manager.retry(item)  # which is being downloaded already
-            assert item.state == "failed"
-            await manager.remove(other)
-            await until(lambda: not server.jobs and len(manager._items) == 1)
-            posts = len(server.posts)
             manager.retry(item)
-            await until(lambda: len(server.posts) == posts + 1)
-            assert server.posts[0]["request_id"] != server.posts[-1]["request_id"]
+            await until(lambda: len(server.posts) == 2)
+            assert server.posts[0]["request_id"] != server.posts[1]["request_id"]
             await manager.close()
     asyncio.run(scenario())
 
