@@ -63,7 +63,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--fit-align", type=int, default=2, help="round fitted dims to multiple (2 or 16)")
     run.add_argument("--quality", choices=[
         "lossless-ffv1", "lossless-hevc", "hevc-qp2", "hevc-qp4",
-        "hevc-qp6", "hevc-qp10", "hevc-qp14", "hevc-qp18",
+        "hevc-qp6", "hevc-qp10", "hevc-qp14", "hevc-qp18", "hevc-qp26",
     ],
                      help="encoder tier; omit for default x264 (--crf/--preset)")
     run.add_argument("--crf", default="12", help="x264 CRF (default 12, near-transparent)")

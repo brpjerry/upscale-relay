@@ -26,7 +26,8 @@ DEFAULT_LOSSLESS_HEVC_PROFILE = os.environ.get(
 
 # Public session choices. QP remains an implementation detail: clients render
 # ``label`` and send the stable ``id``. The bandwidth figures are deliberately
-# coarse P95 estimates for 4K-ish animated content, rounded to 50 Mbps. They
+# coarse P95 estimates for 4K-ish animated content, rounded to 50 Mbps (the
+# lowest to 10, for links that cannot carry the others' peaks). They
 # describe a useful network/decode class, not a bitrate guarantee for const-QP.
 QUALITY_OPTIONS: tuple[dict[str, object], ...] = (
     {
@@ -63,6 +64,11 @@ QUALITY_OPTIONS: tuple[dict[str, object], ...] = (
         "id": "hevc-qp18", "label": "HEVC ~50 Mbps (lower bandwidth)",
         "codec": "hevc", "lossless": False, "android_supported": True,
         "p95_mbps": 50,
+    },
+    {
+        "id": "hevc-qp26", "label": "HEVC ~10 Mbps (slow connections)",
+        "codec": "hevc", "lossless": False, "android_supported": True,
+        "p95_mbps": 10,
     },
     {
         "id": "lossless-ffv1", "label": "Lossless FFV1",
@@ -174,7 +180,7 @@ TIERS: dict[str, list[EncoderCandidate]] = {
     "lossless-hevc": LOSSLESS_HEVC_PROFILES[DEFAULT_LOSSLESS_HEVC_PROFILE],
 }
 
-for _qp in (2, 4, 6, 10, 14, 18):
+for _qp in (2, 4, 6, 10, 14, 18, 26):
     TIERS[f"hevc-qp{_qp}"] = [
         ("hevc_nvenc", "yuv420p", {
             "rc": "constqp", "qp": str(_qp), "preset": "p7", "g": "240",

@@ -307,7 +307,8 @@ The selected algorithm applies to both fit and cover, and is echoed in
 `session_opened`. Unknown names produce `unknown_resize_algorithm`.
 
 The current quality IDs are `lossless-hevc`, `hevc-qp2`, `hevc-qp4`,
-`hevc-qp6`, `hevc-qp10`, `hevc-qp14`, `hevc-qp18`, and `lossless-ffv1`.
+`hevc-qp6`, `hevc-qp10`, `hevc-qp14`, `hevc-qp18`, `hevc-qp26`, and
+`lossless-ffv1`. A server may add others: clients take the list as it comes.
 Clients display `quality_options[].label`, rather than deriving a user-facing
 name from the ID. Android filters on `android_supported` and therefore omits
 FFV1.

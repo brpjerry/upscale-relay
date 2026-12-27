@@ -144,10 +144,11 @@ def test_a_lost_control_connection_starts_the_measurement_over(window, monkeypat
 # Bugs caught: 0, False positives: 0
 @pytest.mark.parametrize("model,skipped,tier,advice", [
     ("Some-Model", False, "hevc-qp4", "A smaller model or a lower stream quality may help."),
-    ("Some-Model", False, "hevc-qp18", "A smaller model may help."),
+    ("Some-Model", False, "hevc-qp18", "A smaller model or a lower stream quality may help."),
+    ("Some-Model", False, "hevc-qp26", "A smaller model may help."),
     ("Some-Model", True, "lossless-hevc", "A lower stream quality may help."),
     ("passthrough", False, "lossless-ffv1", "A lower stream quality may help."),
-    ("passthrough", False, "hevc-qp18", "Check the connection to the server."),
+    ("passthrough", False, "hevc-qp26", "Check the connection to the server."),
 ])
 def test_the_message_only_suggests_what_can_be_changed(window, monkeypatch, model, skipped, tier, advice):
     from upscale_cli.encode import QUALITY_OPTIONS
