@@ -146,8 +146,9 @@ Add `--library <folder-or-UNC-path>` to browse and play server-hosted media, and
 to download it [upscaled](docs/SERVER_LIBRARY.md#upscaled-downloads).
 The final post-ONNX scale defaults to Lanczos; set a different server default
 with `--resize-algorithm area` (or choose a per-session override in a client).
-Clients offer seven bandwidth-labeled NVENC HEVC choices, True Lossless HEVC,
-and optional GPU debanding; desktop also offers Lossless FFV1. True Lossless
+The server offers seven bandwidth-labeled NVENC HEVC choices and True Lossless
+HEVC. Android clients up to 1.6.0 hide the ~10 Mbps choice. Both clients offer
+optional GPU debanding, and desktop also offers Lossless FFV1. True Lossless
 HEVC defaults to the P4 low-delay profile. Server-wide experimental overrides
 remain available through `--lossless-hevc-profile`; see
 [quality tier notes](docs/TIER_NOTES.md#lossless-hevc-server-profiles).

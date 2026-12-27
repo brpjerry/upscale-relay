@@ -30,13 +30,14 @@ move a stream well outside its label.
 
 QP 2 was the first tested lossy setting to produce zero decoder drops on the
 Galaxy Tab S9 Ultra problem content. QP 0 reduced drops relative to transform-
-bypass lossless but is not a public choice. Android advertises every HEVC row
-and deliberately omits FFV1.
+bypass lossless but is not a public choice. The server marks every HEVC row
+as Android-compatible and excludes FFV1. Android clients up to 1.6.0 hide
+`hevc-qp26`.
 
 QP 26 is for links that cannot carry the peaks of QP 18. Measured on
 December 26, 2026 on 48 s each of two 1080p anime episodes (the busiest 12 s of
 each among them), upscaled with AnimeJaNai HD V3.1 Sharp1 and encoded with the
-RTX 5090; peaks are over one second:
+RTX 5090; P95 is over one-second averages:
 
 | QP | size | average | P95 | SSIM to the upscaled picture |
 |---:|---|---:|---:|---:|

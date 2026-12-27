@@ -199,9 +199,10 @@ isolated-settings flags used by smoke tests.
 ## 7. Bandwidth expectations
 
 Wired GbE handles the bandwidth-labeled HEVC choices. The lossy selector spans
-roughly `~10` through `~350 Mbps` P95 classes (`~10` for a slow connection,
-such as one from outside the house); constant-QP output remains
-content-dependent. True Lossless HEVC can exceed those estimates and wants a
+roughly `~10` through `~350 Mbps` P95 classes. For a slow connection from
+outside the house, use `~10` over a VPN. The [relay protocol](PROTOCOL.md#7-security-status)
+does not encrypt traffic. Constant-QP output remains content-dependent.
+True Lossless HEVC can exceed those estimates and wants a
 strong link. `lossless-ffv1` (~200-800 Mbps) is realistically Ethernet-only —
 and is also CPU-decoded on the laptop. True Lossless HEVC is the recommended
 lossless tier for playback.
