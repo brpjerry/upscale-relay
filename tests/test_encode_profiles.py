@@ -67,10 +67,11 @@ def test_select_encoder_rejects_unknown_profile():
         encode.select_encoder("lossless-hevc", lossless_hevc_profile="unknown")
 
 
+# Bugs caught: 0, False positives: 0
 def test_public_lossy_options_map_to_requested_nvenc_qps():
     lossy = [option for option in encode.QUALITY_OPTIONS if not option["lossless"]]
-    assert [option["p95_mbps"] for option in lossy] == [350, 250, 200, 100, 50, 50]
-    for qp in (2, 4, 6, 10, 14, 18):
+    assert [option["p95_mbps"] for option in lossy] == [350, 250, 200, 100, 50, 50, 10]
+    for qp in (2, 4, 6, 10, 14, 18, 26):
         codec, pix_fmt, options = encode.TIERS[f"hevc-qp{qp}"][0]
         assert (codec, pix_fmt) == ("hevc_nvenc", "yuv420p")
         assert options["qp"] == str(qp)

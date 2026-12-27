@@ -380,6 +380,7 @@ def test_stale_library_refresh_cannot_replace_latest_listing(window):
     asyncio.run(scenario())
 
 
+# Bugs caught: 0, False positives: 1 (its 3 s ran out while four test runs shared the CPU)
 def test_local_proxy_directories_first_newest_and_index_navigation(window, tmp_path):
     import os
     from qt_helpers import playback_loop

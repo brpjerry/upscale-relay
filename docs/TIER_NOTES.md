@@ -13,7 +13,7 @@ in one process crashed natively on the dev machine; software source decode
 
 The client selector uses coarse P95 bandwidth classes rather than exposing
 encoder QP. These are ballpark values for 4K-ish animated output, rounded to
-the nearest 50 Mbps; constant-QP bitrate is content-dependent and grain can
+the nearest 50 Mbps (the lowest to 10); constant-QP bitrate is content-dependent and grain can
 move a stream well outside its label.
 
 | UI label | protocol ID | encoder | approximate P95 |
@@ -25,12 +25,30 @@ move a stream well outside its label.
 | HEVC ~100 Mbps | `hevc-qp10` | NVENC P7 const-QP 10 | 100 Mbps |
 | HEVC ~50 Mbps (higher quality) | `hevc-qp14` | NVENC P7 const-QP 14 | 50 Mbps |
 | HEVC ~50 Mbps (lower bandwidth) | `hevc-qp18` | NVENC P7 const-QP 18 | 50 Mbps |
+| HEVC ~10 Mbps (slow connections) | `hevc-qp26` | NVENC P7 const-QP 26 | 10 Mbps |
 | Lossless FFV1 | `lossless-ffv1` | FFV1 level 3 | content-dependent |
 
 QP 2 was the first tested lossy setting to produce zero decoder drops on the
 Galaxy Tab S9 Ultra problem content. QP 0 reduced drops relative to transform-
-bypass lossless but is not a public choice. Android advertises every HEVC row
-and deliberately omits FFV1.
+bypass lossless but is not a public choice. The server marks every HEVC row
+as Android-compatible and excludes FFV1. Android clients up to 1.6.0 hide
+`hevc-qp26`.
+
+QP 26 is for links that cannot carry the peaks of QP 18. Measured on
+December 26, 2026 on 48 s each of two 1080p anime episodes (the busiest 12 s of
+each among them), upscaled with AnimeJaNai HD V3.1 Sharp1 and encoded with the
+RTX 5090; P95 is over one-second averages:
+
+| QP | size | average | P95 | SSIM to the upscaled picture |
+|---:|---|---:|---:|---:|
+| 18 | 2800×1576 | 4.6 and 5.3 Mbps | 14.7 and 22.1 Mbps | 0.994 and 0.995 |
+| 26 | 2800×1576 | 1.8 and 2.1 Mbps | 6.5 and 8.9 Mbps | 0.989 and 0.991 |
+| 26 | 3840×2160 | 2.6 and 2.8 Mbps | 8.9 and 11.8 Mbps | |
+
+Variable bitrate capped at 8 Mbps (CQ 26) had the same P95 at 2800×1576 and a
+higher average, so the ladder stays constant-QP throughout. On a slow link
+the upload of a local file competes with the stream: on an emulated 15 Mbps
+down, 3.5 Mbps up, a full uplink cut the downlink from 14 to 9 Mbps.
 
 ## Lossless HEVC server profiles
 

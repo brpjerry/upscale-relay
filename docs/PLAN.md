@@ -65,7 +65,7 @@ one downlink attachment. Server-library sessions omit the uplink attachment.
    the encoded dimensions to the client. Cover no longer sends off-screen
    overflow for client-side panscan.
 5. **Quality is negotiated.** The implemented choices are true-lossless HEVC,
-   six NVENC HEVC bandwidth classes (internally QP 2/4/6/10/14/18), and
+   seven NVENC HEVC bandwidth classes (internally QP 2/4/6/10/14/18/26), and
    lossless FFV1. Clients present approximate P95 bandwidth labels supplied by
    the server instead of encoder QP numbers. HEVC is the Android-compatible
    path; FFV1 remains desktop-only.
@@ -86,7 +86,7 @@ one downlink attachment. Server-library sessions omit the uplink attachment.
   automatic fallback when a full-frame allocation does not fit.
 - Aspect-preserving `fit` sizing and centered server-side `cover` cropping with
   encoder alignment.
-- FFV1 lossless, P4 low-delay NVENC HEVC lossless, and six constant-QP NVENC
+- FFV1 lossless, P4 low-delay NVENC HEVC lossless, and seven constant-QP NVENC
   HEVC encoders exposed as approximate bandwidth classes.
 - Output verification, synthetic sample generation, and a benchmark harness.
 - TensorRT inference isolation in `upscale_cli/infer_worker.py`; the worker
